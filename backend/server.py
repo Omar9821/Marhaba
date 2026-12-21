@@ -1256,7 +1256,7 @@ def _iso(v) -> Optional[str]:
     return str(v)
 
 
-async def violation_timeline(emp_id: str, month: str, show_amount: bool) -> dict:
+async def violation_timeline(emp_id: str, month: str, show_amount: bool, show_loss: bool = True) -> dict:
     """كل المخالفات المسجَّلة على موظف في شهر، بتاريخ ووقت إضافتها وبمن أضافها وأثر كل تفتيش على نتيجة الأداء والمعامل والمنحة.
     الأثر تراكمي بترتيب الأيام: كل تفتيش = الفرق بين الحساب قبله وبعده."""
     params = await sheet_params_doc()
@@ -1294,18 +1294,32 @@ async def violation_timeline(emp_id: str, month: str, show_amount: bool) -> dict
                         "added_by": x.get("created_by") or x.get("by") or "", "added_by_role": x.get("created_by_role") or x.get("by_role") or "",
                         "added_by_label": ROLE_LABEL.get(x.get("created_by_role") or x.get("by_role") or "", ""),
                         "edited": bool(x.get("updated_at") and x.get("created_at") and x["updated_at"] != x["created_at"]) or len(x.get("history") or []) > 1,
-                        "note": x.get("note") or "", "loss": float(x.get("loss") or 0), "items": items,
+                        "note": x.get("note") or "", "loss": float(x.get("loss") or 0) if show_loss else 0, "items": items,
                         "effect": {"q_before": prev["q"], "q_after": cur["q"], "q_delta": d("q"), "r_before": prev["r"], "r_after": cur["r"], "r_delta": d("r"),
                                    "t_before": prev["t"], "t_after": cur["t"], "t_delta": d("t")}})
         prev = cur
     entries.reverse()    # الأحدث أولًا
     p = res["params"]
+    # ملخص الشهر لكل نوع مخالفة (حتى التي عدّادها صفر): العدد، أول/آخر إضافة، ومعامل المنحة لو سُجّلت هذه المخالفة وحدها
+    by_type = []
+    for t in params["violation_types"]:
+        if t.get("active") is False and not cum_counts.get(t["code"]):
+            continue
+        n = int(cum_counts.get(t["code"], 0))
+        added = [e["added_at"] for e in entries if any(i["code"] == t["code"] for i in e["items"]) and e["added_at"]]
+        dates = [e["date"] for e in entries if any(i["code"] == t["code"] for i in e["items"])]
+        solo = calc({t["code"]: n}, 0.0) if n else None
+        by_type.append({"code": t["code"], "label": t["label"], "impact": t.get("impact", "none"), "impact_label": IMPACT_LABEL.get(t.get("impact", "none"), ""),
+                        "count": n, "last_date": max(dates) if dates else None, "last_added_at": max(added) if added else None,
+                        "solo_r": solo["r"] if solo else None, "solo_r_delta": (solo["r"] - clean["r"]) if solo and solo["r"] is not None and clean["r"] is not None else None})
     rules = [{"group": "hygiene", "label": IMPACT_LABEL["hygiene"], "text": f"أي مخالفة في هذا الباب تُسقط وزنه كاملًا ({p['w_hygiene'] * 100:g}% من النتيجة)"},
              {"group": "respect", "label": IMPACT_LABEL["respect"], "text": f"أي مخالفة في هذا الباب تُسقط وزنه كاملًا ({p['w_respect'] * 100:g}% من النتيجة)"},
              {"group": "days", "label": IMPACT_LABEL["days"], "text": f"كل مخالفة = يوم، والحد {p['days_limit']:g} أيام؛ يتناقص وزن الباب ({p['w_days'] * 100:g}%) بنسبة الأيام"},
-             {"group": "loss", "label": "الخسائر", "text": f"الحد {p['loss_limit']:,.0f} دج؛ يتناقص وزن الباب ({p['w_loss'] * 100:g}%) بنسبة الخسارة"}]
+             ]
+    if show_loss:
+        rules.append({"group": "loss", "label": "الخسائر", "text": f"الحد {p['loss_limit']:,.0f} دج؛ يتناقص وزن الباب ({p['w_loss'] * 100:g}%) بنسبة الخسارة"})
     return {"month": month, "entries": entries, "count": sum(i["count"] for e in entries for i in e["items"]), "inspections": len(entries),
-            "loss_total": cum_loss, "now": {"q": prev["q"], "r": prev["r"], "t": prev["t"]}, "clean": {"q": clean["q"], "r": clean["r"], "t": clean["t"]},
+            "loss_total": cum_loss if show_loss else 0, "by_type": by_type, "now": {"q": prev["q"], "r": prev["r"], "t": prev["t"]}, "clean": {"q": clean["q"], "r": clean["r"], "t": clean["t"]},
             "amount_visible": show_amount, "rules": rules}
 
 
@@ -1315,7 +1329,7 @@ async def my_violations(month: Optional[str] = None, user=Depends(current_user))
         raise HTTPException(404, "حسابك غير مرتبط بملف موظف بعد")
     if user["role"] == "employee" and not (await perms_for(user)).get("view_violations"):
         raise HTTPException(403, "لا تملك هذه الصلاحية")
-    return await violation_timeline(user["employee_id"], month or current_month(), await own_amount_visible(user))
+    return await violation_timeline(user["employee_id"], month or current_month(), await own_amount_visible(user), show_loss=user["role"] != "employee")
 
 
 @api.get("/employees/{eid}/violations")

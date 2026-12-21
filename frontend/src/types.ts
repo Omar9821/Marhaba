@@ -115,6 +115,7 @@ export type MyViolations = {
   month: string; entries: ViolationEntry[]; count: number; inspections: number; loss_total: number; amount_visible: boolean;
   now: { q: number | null; r: number | null; t: number | null }; clean: { q: number | null; r: number | null; t: number | null };
   rules: { group: string; label: string; text: string }[];
+  by_type: { code: string; label: string; impact: ImpactGroup; impact_label: string; count: number; last_date: string | null; last_added_at: string | null; solo_r: number | null; solo_r_delta: number | null }[];
 };
 
 export type HubInboxItem = RequestSummary & { branch_id: string; branch_name: string };

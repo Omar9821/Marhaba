@@ -109,7 +109,7 @@ def test_violation_timeline(c, H):
     assert c.put("/api/violations-log/entry", json={"employee_id": eid, "date": "2027-02-03", "counts": {"late": 1}, "loss": 0, "note": "تأخر 20 دقيقة"}, headers=H["insp"]).status_code == 200
     assert c.put("/api/violations-log/entry", json={"employee_id": eid, "date": "2027-02-10", "counts": {"cleanliness": 1}, "loss": 5000, "note": "ورشة غير مرتبة"}, headers=H["adm"]).status_code == 200
     t = c.get("/api/me/violations?month=2027-02", headers=H["emp"]).json()
-    assert t["inspections"] == 2 and t["count"] == 2 and t["loss_total"] == 5000
+    assert t["inspections"] == 2 and t["count"] == 2 and t["loss_total"] == 0   # الخسارة مخفية عن الموظف
     new, old = t["entries"][0], t["entries"][1]                       # الأحدث أولًا
     assert old["date"] == "2027-02-03" and old["added_by_label"] == "مسؤول / مراقب" and old["note"] == "تأخر 20 دقيقة"
     assert old["added_at"] and "T" in old["added_at"]                 # تاريخ ووقت الإضافة
@@ -120,7 +120,7 @@ def test_violation_timeline(c, H):
     assert new["effect"]["q_before"] == pytest.approx(old["effect"]["q_after"]) and new["effect"]["q_delta"] < 0
     assert t["now"]["q"] == pytest.approx(new["effect"]["q_after"]) and t["now"]["q"] < 1.0
     assert t["now"]["r"] is not None and t["now"]["r"] <= t["clean"]["r"]
-    assert {r["group"] for r in t["rules"]} == {"hygiene", "respect", "days", "loss"}
+    assert {r["group"] for r in t["rules"]} == {"hygiene", "respect", "days"}
     # المبلغ مخفي عن العامل ما لم يُظهره المسيّر
     assert t["amount_visible"] is False and new["effect"]["t_after"] is None
 
@@ -155,3 +155,13 @@ def test_hub_inbox_lists_owner_mail_across_branches(c, H):
     assert row["employee_name"] == "مجهول" and "employee_id" not in row
     assert d["total"] >= 1 and d["unread"] >= 1
     assert c.get("/api/hub/inbox", headers=H["adm"]).status_code in (401, 403)
+
+
+def test_employee_timeline_hides_loss_and_lists_types(c, H):
+    d = c.get("/api/me/violations", headers=H["emp"]).json()
+    assert d["loss_total"] == 0 and all(e["loss"] == 0 for e in d["entries"])
+    assert all(r["group"] != "loss" for r in d["rules"])
+    assert len(d["by_type"]) >= 8 and all({"label", "count", "solo_r_delta"} <= set(t) for t in d["by_type"])
+    assert sum(t["count"] for t in d["by_type"]) == d["count"]
+    st = c.get(f"/api/employees/{c.get('/api/auth/me', headers=H['emp']).json()['employee_id']}/violations", headers=H["adm"]).json()
+    assert "loss_total" in st

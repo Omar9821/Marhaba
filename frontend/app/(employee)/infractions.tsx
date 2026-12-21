@@ -41,6 +41,7 @@ export default function MyInfractions() {
         <ScrollView contentContainerStyle={{ padding: S.lg, gap: S.lg, paddingBottom: (usesNativeTabs ? insets.bottom : 0) + S.xl }} refreshControl={<RefreshControl refreshing={q.refreshing} onRefresh={q.refresh} tintColor={colors.brandPrimary} />}>
           <MonthSwitcher month={month} onChange={setMonth} />
           <Summary v={v} />
+          <ByType v={v} />
           {v.entries.length === 0 ? (
             <EmptyState icon="shield-checkmark-outline" title="سجل نظيف" subtitle="لا توجد مخالفات مسجلة في هذا الشهر، استمر!" testID="no-infractions-state" />
           ) : (
@@ -76,7 +77,6 @@ function Summary({ v }: { v: MyViolations }) {
       <Row style={{ gap: S.sm }}>
         <Box label="مخالفات" value={String(v.count)} tone={v.count ? "error" : undefined} />
         <Box label="تفتيشات" value={String(v.inspections)} />
-        <Box label="خسائر" value={v.loss_total ? money(v.loss_total) : "0"} tone={v.loss_total ? "error" : undefined} />
       </Row>
       <View style={{ gap: 4 }}>
         <Row style={{ justifyContent: "space-between" }}>
@@ -128,14 +128,9 @@ function Entry({ e, amount, idx }: { e: ViolationEntry; amount: boolean; idx: nu
       <Row style={{ flexWrap: "wrap", gap: S.xs }}>
         {e.items.map((i) => (
           <View key={i.code} style={{ backgroundColor: colors.errorSoft, borderRadius: R.pill, paddingHorizontal: S.md, paddingVertical: 4 }}>
-            <T variant="caption" color="error">{i.label}{i.count > 1 ? ` ×${i.count}` : ""} · {i.impact_label}</T>
+            <T variant="caption" color="error">{i.label} × {i.count} · {i.impact_label}</T>
           </View>
         ))}
-        {e.loss > 0 ? (
-          <View style={{ backgroundColor: colors.warningSoft, borderRadius: R.pill, paddingHorizontal: S.md, paddingVertical: 4 }}>
-            <T variant="caption" color="warning">خسارة {money(e.loss)}</T>
-          </View>
-        ) : null}
       </Row>
       {e.note ? <T style={{ backgroundColor: colors.surfaceSecondary, borderRadius: R.md, padding: S.md }}>{e.note}</T> : null}
 
@@ -181,5 +176,32 @@ function Effect({ fx, amount }: { fx: ViolationEffect; amount: boolean }) {
         </>
       )}
     </View>
+  );
+}
+
+/** كل أنواع المخالفات كما يراها المراقب، بعدد كل نوع في الشهر وأثره على المعامل لو سُجّل وحده. */
+function ByType({ v }: { v: MyViolations }) {
+  const { colors } = useTheme();
+  return (
+    <Card style={{ gap: S.sm }} testID="violations-by-type">
+      <T variant="h3">المخالفات حسب النوع</T>
+      {v.by_type.map((t, i) => (
+        <View key={t.code} style={{ gap: 2, paddingVertical: S.xs, borderTopWidth: i ? StyleSheet.hairlineWidth : 0, borderTopColor: colors.divider }}>
+          <Row style={{ justifyContent: "space-between", alignItems: "center", gap: S.sm }}>
+            <View style={{ flex: 1 }}>
+              <T variant="label">{t.label}</T>
+              <T variant="caption">{t.impact_label}</T>
+            </View>
+            <Pill label={String(t.count)} tone={t.count ? "error" : "muted"} />
+          </Row>
+          {t.count ? (
+            <T variant="caption">
+              آخر إضافة: {stamp(t.last_added_at)}
+              {t.solo_r_delta ? `  ·  أثره على المعامل: ${dpct(t.solo_r_delta)}` : "  ·  لا يغيّر المعامل وحده"}
+            </T>
+          ) : null}
+        </View>
+      ))}
+    </Card>
   );
 }
