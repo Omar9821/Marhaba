@@ -7,7 +7,7 @@ import { useAuth } from "@/src/auth";
 import { currentMonth, money, num } from "@/src/format";
 import { useApi } from "@/src/hooks";
 import { useTheme } from "@/src/theme";
-import { BranchStat, HubOverview } from "@/src/types";
+import { BranchStat, HubInbox, HubOverview } from "@/src/types";
 import { Btn, Card, EmptyState, ErrorView, Header, Loading, MonthSwitcher, Pill, ProgressBar, R, Row, S, StatTile, T } from "@/src/ui";
 
 const ACT: Record<string, string> = { workshop: "ورشة / إنتاج", commercial: "تجاري", services: "خدمات", mirrors: "مرايا الحمام LED", other: "نشاط آخر" };
@@ -32,6 +32,7 @@ export default function HubHome() {
   const [month, setMonth] = useState(currentMonth());
   const q = useApi<HubOverview>(`/hub/overview?month=${month}`);
   const d = q.data;
+  const inbox = useApi<HubInbox>("/hub/inbox");
 
   const enter = async (id: string, to: string = "/") => {
     await enterBranch(id);
@@ -73,6 +74,19 @@ export default function HubHome() {
               <Metric label="كل 1 دج منحة ↔ ربح بعد المنح" value={d.totals.profit_per_da === null ? "—" : `${num(d.totals.profit_per_da, 1)} دج`} tone="success" />
               <Metric label="الربح بعد المنح" value={money(d.totals.profit_after)} />
             </Row>
+          </Card>
+
+          <Card style={{ gap: S.sm }} testID="hub-inbox">
+            <Row style={{ justifyContent: "space-between", alignItems: "center" }}>
+              <T variant="h3">مراسلات موجَّهة إليك</T>
+              {inbox.data && inbox.data.unread > 0 ? <Pill label={`${inbox.data.unread} جديد`} tone="error" /> : null}
+            </Row>
+            {!inbox.data || inbox.data.items.length === 0 ? <T variant="caption">لا توجد شكاوى أو استفسارات موجَّهة إليك حاليًا.</T> : null}
+            {(inbox.data?.items ?? []).slice(0, 8).map((it) => (
+              <Btn key={it.id + it.branch_id} variant="secondary" testID={`hub-inbox-${it.id}`}
+                title={`${it.unread ? "● " : ""}${it.kind_label} · ${it.subject} — ${it.branch_name} (${it.employee_name})`}
+                onPress={() => enter(it.branch_id, `/request/${it.id}`)} />
+            ))}
           </Card>
 
           <T variant="h3">الفروع</T>

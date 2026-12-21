@@ -1,0 +1,157 @@
+# اختبار: وجهة الشكوى/الاستفسار، الإرسال دون اسم، وسجل مخالفات الموظف بأثرها على المنحة
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("mongomock_motor")
+from cryptography.fernet import Fernet  # noqa: E402
+
+os.environ.update(MONGO_URL="mongodb://x", DB_NAME="t3", JWT_SECRET="s", ENCRYPTION_KEY=Fernet.generate_key().decode(),
+                  ADMIN_EMAIL="admin@company.dz", ADMIN_PASSWORD="Admin@123", INSPECTOR_EMAIL="inspector@company.dz", OWNER_EMAIL="owner@company.dz", OWNER_PASSWORD="Owner@123456")
+import motor.motor_asyncio as m  # noqa: E402
+import mongomock_motor  # noqa: E402
+
+m.AsyncIOMotorClient = lambda *a, **k: mongomock_motor.AsyncMongoMockClient()
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from fastapi.testclient import TestClient  # noqa: E402
+
+import server  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def c():
+    with TestClient(server.app) as cl:
+        yield cl
+
+
+def login(c, email, pw):
+    r = c.post("/api/auth/login", json={"email": email, "password": pw})
+    assert r.status_code == 200, r.text
+    return {"Authorization": "Bearer " + r.json()["token"]}
+
+
+@pytest.fixture(scope="module")
+def H(c):
+    h = {"adm": login(c, "admin@company.dz", "Admin@123"), "insp": login(c, "inspector@company.dz", "Inspector@123"),
+         "emp": login(c, "employee@company.dz", "Employee@123"), "own": login(c, "owner@company.dz", "Owner@123456")}
+    b = c.get("/api/hub/branches", headers=h["own"]).json()
+    h["own_b"] = {**h["own"], "X-Branch": (b[0]["id"] if isinstance(b, list) else b["branches"][0]["id"])}
+    return h
+
+
+def test_complaint_to_supervisor_visible_to_inspector(c, H):
+    rid = c.post("/api/requests", json={"kind": "complaint", "to": "supervisor", "subject": "ش", "body": "نص"}, headers=H["emp"]).json()["id"]
+    d = c.get(f"/api/requests/{rid}", headers=H["insp"]).json()
+    assert d["to"] == "supervisor" and d["to_label"] == "مسؤول الورشة"
+    assert c.get(f"/api/requests/{rid}", headers=H["adm"]).status_code == 200
+
+
+def test_complaint_to_owner_hidden_from_branch_admin(c, H):
+    rid = c.post("/api/requests", json={"kind": "complaint", "to": "owner", "subject": "عن المسيّر", "body": "نص"}, headers=H["emp"]).json()["id"]
+    assert c.get(f"/api/requests/{rid}", headers=H["adm"]).status_code == 404
+    assert c.get(f"/api/requests/{rid}", headers=H["insp"]).status_code == 404
+    assert all(x["id"] != rid for x in c.get("/api/requests", headers=H["adm"]).json())
+    # المسيّر العام داخل الفرع يراه ويردّ عليه
+    d = c.get(f"/api/requests/{rid}", headers=H["own_b"]).json()
+    assert d["to_label"] == "المسيّر العام"
+    assert c.post(f"/api/requests/{rid}/reply", json={"text": "تلقّينا شكواك"}, headers=H["own_b"]).status_code == 200
+    assert c.get(f"/api/requests/{rid}", headers=H["emp"]).json()["status"] == "answered"
+
+
+def test_question_can_target_owner(c, H):
+    r = c.post("/api/requests", json={"kind": "question", "to": "owner", "subject": "س", "body": "؟"}, headers=H["emp"])
+    assert r.status_code == 200
+    assert c.get(f"/api/requests/{r.json()['id']}", headers=H["adm"]).status_code == 404
+
+
+def test_anonymous_complaint_hides_identity(c, H):
+    me = c.get("/api/auth/me", headers=H["emp"]).json()
+    rid = c.post("/api/requests", json={"kind": "complaint", "anonymous": True, "to": "manager", "subject": "مجهولة", "body": "نص"}, headers=H["emp"]).json()["id"]
+    d = c.get(f"/api/requests/{rid}", headers=H["adm"]).json()
+    assert d["anonymous"] and d["employee_name"] == "مجهول" and d["created_by"] == "مجهول" and "employee_id" not in d
+    assert all(t["by_name"] == "مجهول" for t in d["thread"])
+    row = [x for x in c.get("/api/requests", headers=H["adm"]).json() if x["id"] == rid][0]
+    assert row["employee_name"] == "مجهول" and "employee_id" not in row and row["anonymous"]
+    # صاحبها يرى اسمه ويستلم الردود
+    mine = c.get(f"/api/requests/{rid}", headers=H["emp"]).json()
+    assert mine["is_mine"] and mine["employee_name"] != "مجهول"
+    assert c.post(f"/api/requests/{rid}/reply", json={"text": "نحقّق"}, headers=H["adm"]).status_code == 200
+    assert c.get(f"/api/requests/{rid}", headers=H["emp"]).json()["status"] == "answered"
+    # ردّ العامل يبقى مجهولًا عند المسيّر
+    assert c.post(f"/api/requests/{rid}/reply", json={"text": "شكرًا"}, headers=H["emp"]).status_code == 200
+    d = c.get(f"/api/requests/{rid}", headers=H["adm"]).json()
+    assert [t["by_name"] for t in d["thread"] if t["by_role"] == "employee"] == ["مجهول", "مجهول"]
+
+
+def test_anonymous_only_for_complaints(c, H):
+    rid = c.post("/api/requests", json={"kind": "question", "anonymous": True, "subject": "س", "body": "؟"}, headers=H["emp"]).json()["id"]
+    d = c.get(f"/api/requests/{rid}", headers=H["adm"]).json()
+    assert not d["anonymous"] and d["employee_name"] != "مجهول"
+
+
+def test_non_anonymous_unchanged(c, H):
+    rid = c.post("/api/requests", json={"kind": "complaint", "subject": "علنية", "body": "نص"}, headers=H["emp"]).json()["id"]
+    d = c.get(f"/api/requests/{rid}", headers=H["adm"]).json()
+    assert not d["anonymous"] and d["employee_name"] != "مجهول" and d["employee_id"]
+
+
+def _emp_id(c, H):
+    return c.get("/api/auth/me", headers=H["emp"]).json()["employee_id"]
+
+
+def test_violation_timeline(c, H):
+    eid = _emp_id(c, H)
+    t0 = c.get("/api/me/violations?month=2027-02", headers=H["emp"]).json()
+    assert t0["entries"] == [] and t0["clean"]["q"] == 1.0
+    # المراقب يضيف تأخرًا، ثم المسيّر يضيف مخالفة نظافة وخسارة
+    assert c.put("/api/violations-log/entry", json={"employee_id": eid, "date": "2027-02-03", "counts": {"late": 1}, "loss": 0, "note": "تأخر 20 دقيقة"}, headers=H["insp"]).status_code == 200
+    assert c.put("/api/violations-log/entry", json={"employee_id": eid, "date": "2027-02-10", "counts": {"cleanliness": 1}, "loss": 5000, "note": "ورشة غير مرتبة"}, headers=H["adm"]).status_code == 200
+    t = c.get("/api/me/violations?month=2027-02", headers=H["emp"]).json()
+    assert t["inspections"] == 2 and t["count"] == 2 and t["loss_total"] == 5000
+    new, old = t["entries"][0], t["entries"][1]                       # الأحدث أولًا
+    assert old["date"] == "2027-02-03" and old["added_by_label"] == "مسؤول / مراقب" and old["note"] == "تأخر 20 دقيقة"
+    assert old["added_at"] and "T" in old["added_at"]                 # تاريخ ووقت الإضافة
+    assert old["items"][0]["label"] == "تأخر" and old["items"][0]["impact_label"] == "التأخرات والغيابات"
+    assert new["added_by_label"] == "المسيّر" and new["items"][0]["impact"] == "hygiene"
+    # الأثر تراكمي: النتيجة تنزل بعد كل تفتيش والمعامل كذلك
+    assert old["effect"]["q_before"] == 1.0 and old["effect"]["q_delta"] < 0
+    assert new["effect"]["q_before"] == pytest.approx(old["effect"]["q_after"]) and new["effect"]["q_delta"] < 0
+    assert t["now"]["q"] == pytest.approx(new["effect"]["q_after"]) and t["now"]["q"] < 1.0
+    assert t["now"]["r"] is not None and t["now"]["r"] <= t["clean"]["r"]
+    assert {r["group"] for r in t["rules"]} == {"hygiene", "respect", "days", "loss"}
+    # المبلغ مخفي عن العامل ما لم يُظهره المسيّر
+    assert t["amount_visible"] is False and new["effect"]["t_after"] is None
+
+
+def test_violation_timeline_staff_and_history(c, H):
+    eid = _emp_id(c, H)
+    c.put("/api/violations-log/entry", json={"employee_id": eid, "date": "2027-02-03", "counts": {"late": 2}, "loss": 0, "note": "عُدّل"}, headers=H["adm"])
+    t = c.get(f"/api/employees/{eid}/violations?month=2027-02", headers=H["adm"]).json()
+    e = [x for x in t["entries"] if x["date"] == "2027-02-03"][0]
+    assert e["edited"] and e["items"][0]["count"] == 2 and e["added_by_label"] == "مسؤول / مراقب"   # من أضافها أولًا يبقى
+    assert t["amount_visible"] is True
+    # عامل لا يقرأ مخالفات غيره
+    assert c.get(f"/api/employees/{eid}/violations", headers=H["emp"]).status_code == 403
+
+
+def test_violation_timeline_permission(c, H):
+    p = c.get("/api/permissions", headers=H["adm"]).json()["perms"]
+    p["employee"]["view_violations"] = False
+    c.put("/api/permissions", json=p, headers=H["adm"])
+    assert c.get("/api/me/violations", headers=H["emp"]).status_code == 403
+    p["employee"]["view_violations"] = True
+    c.put("/api/permissions", json=p, headers=H["adm"])
+
+
+def test_hub_inbox_lists_owner_mail_across_branches(c, H):
+    rid = c.post("/api/requests", json={"kind": "complaint", "anonymous": True, "to": "owner", "subject": "صندوق", "body": "نص"}, headers=H["emp"]).json()["id"]
+    r = c.get("/api/hub/inbox", headers=H["own"])
+    assert r.status_code == 200
+    d = r.json()
+    row = [x for x in d["items"] if x["id"] == rid][0]
+    assert row["branch_id"] and row["branch_name"] and row["to_label"] == "المسيّر العام"
+    assert row["employee_name"] == "مجهول" and "employee_id" not in row
+    assert d["total"] >= 1 and d["unread"] >= 1
+    assert c.get("/api/hub/inbox", headers=H["adm"]).status_code in (401, 403)

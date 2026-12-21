@@ -1,12 +1,10 @@
-import { Image } from "expo-image";
-import { LinearGradient } from "expo-linear-gradient";
 import { useState } from "react";
-import { StyleSheet, View } from "react-native";
+import { View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useAuth } from "@/src/auth";
-import { HERO_IMAGE } from "@/src/components/report-view";
+import { Logo } from "@/src/components/brand";
 import { useTheme } from "@/src/theme";
 import { Btn, Field, Icon, R, Row, S, T } from "@/src/ui";
 
@@ -46,16 +44,11 @@ export default function Login() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.surface }}>
       <KeyboardAwareScrollView bottomOffset={24} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: insets.bottom + S.xl }}>
-        <View style={{ height: 300, backgroundColor: colors.brand }}>
-          <Image source={{ uri: HERO_IMAGE }} style={StyleSheet.absoluteFill} contentFit="cover" />
-          <LinearGradient colors={["rgba(26,32,29,0.1)", "rgba(26,32,29,0.88)"]} style={StyleSheet.absoluteFill} />
-          <View style={{ flex: 1, justifyContent: "flex-end", padding: S.xl, paddingTop: insets.top + S.xl, gap: S.xs }}>
-            <View style={{ width: 56, height: 56, borderRadius: R.md, backgroundColor: colors.brandTertiary, alignItems: "center", justifyContent: "center", alignSelf: "flex-end" }}>
-              <Icon name="trending-up" size={30} color={colors.brand} />
-            </View>
-            <T variant="h1" style={{ color: colors.onBrand, fontSize: 30, lineHeight: 46 }}>مسار الأداء</T>
-            <T style={{ color: colors.onBrand, opacity: 0.85 }}>متابعة الأداء، المخالفات وحساب منحة المردودية بشفافية</T>
-          </View>
+        <View style={{ backgroundColor: colors.surfaceSecondary, alignItems: "center", paddingTop: insets.top + S.xl, paddingBottom: S.xxxl, gap: S.sm }}>
+          <Logo height={170} />
+          <T variant="h1" style={{ color: colors.brand, fontSize: 28, lineHeight: 42 }}>مسار الأداء</T>
+          <T variant="caption" style={{ textAlign: "center", paddingHorizontal: S.xl }}>متابعة الأداء، المخالفات وحساب منحة المردودية بشفافية</T>
+          <View style={{ width: 64, height: 4, borderRadius: 2, backgroundColor: colors.accent, marginTop: S.xs }} />
         </View>
         <View style={{ padding: S.xl, gap: S.lg, marginTop: -S.lg, backgroundColor: colors.surface, borderTopLeftRadius: R.lg, borderTopRightRadius: R.lg }}>
           <T variant="h2">تسجيل الدخول</T>

@@ -1,22 +1,16 @@
-import { Image } from "expo-image";
-import { LinearGradient } from "expo-linear-gradient";
 import React from "react";
 import { StyleSheet, View } from "react-native";
 
+import { BrandCard } from "@/src/components/brand";
 import { deductionText, money, num } from "@/src/format";
 import { useTheme } from "@/src/theme";
 import { Report } from "@/src/types";
 import { BarChart, Card, EmptyState, Icon, LineItem, Pill, ProgressBar, R, Row, S, T } from "@/src/ui";
 
-export const HERO_IMAGE =
-  "https://images.unsplash.com/photo-1629197520635-16570fbd0bb3?crop=entropy&cs=srgb&fm=jpg&ixlib=rb-4.1.0&q=85&w=900";
-
 export function BonusHero({ r, currency = "دج" }: { r: Report; currency?: string }) {
   const { colors } = useTheme();
   return (
-    <View testID="bonus-hero-card" style={{ borderRadius: R.lg, overflow: "hidden", backgroundColor: colors.brand }}>
-      <Image source={{ uri: HERO_IMAGE }} style={StyleSheet.absoluteFill} contentFit="cover" />
-      <LinearGradient colors={["rgba(26,32,29,0.15)", "rgba(26,32,29,0.85)"]} style={StyleSheet.absoluteFill} />
+    <BrandCard testID="bonus-hero-card">
       <View style={{ padding: S.xl, gap: S.xs }}>
         <Row style={{ justifyContent: "space-between" }}>
           <T variant="label" style={{ color: colors.onBrand }}>المنحة المتوقعة</T>
@@ -43,7 +37,7 @@ export function BonusHero({ r, currency = "دج" }: { r: Report; currency?: stri
           <T variant="caption" style={{ color: colors.onBrand, marginTop: S.xs }}>{r.ineligible_reason}</T>
         ) : null}
       </View>
-    </View>
+    </BrandCard>
   );
 }
 

@@ -10,13 +10,14 @@ import { useTheme } from "@/src/theme";
 import { Employee, RequestKind } from "@/src/types";
 import { Btn, Card, Chip, Field, Header, Icon, Row, S, SwitchRow, T, useToast } from "@/src/ui";
 
-const KINDS: { kind: RequestKind; label: string; icon: any; to: ("supervisor" | "manager")[]; hint: string }[] = [
+type ToKey = "supervisor" | "manager" | "owner";
+const KINDS: { kind: RequestKind; label: string; icon: any; to: ToKey[]; hint: string }[] = [
   { kind: "leave_exit", label: "إذن بالخروج", icon: "exit-outline", to: ["supervisor", "manager"], hint: "لخروج مؤقت أثناء الدوام" },
   { kind: "absence_excuse", label: "تبرير غياب", icon: "document-text-outline", to: ["supervisor", "manager"], hint: "لتبرير غياب أو تأخر مع الوثيقة" },
-  { kind: "complaint", label: "شكوى", icon: "alert-circle-outline", to: ["manager"], hint: "سرّية: تصل المسيّر وحده" },
-  { kind: "question", label: "سؤال / استفسار", icon: "help-circle-outline", to: ["supervisor", "manager"], hint: "أي سؤال أو اقتراح" },
+  { kind: "complaint", label: "شكوى", icon: "alert-circle-outline", to: ["manager", "supervisor", "owner"], hint: "سرّية: تصل لمن تختاره وحده، ويمكنك إرسالها دون اسم" },
+  { kind: "question", label: "سؤال / استفسار", icon: "help-circle-outline", to: ["supervisor", "manager", "owner"], hint: "أي سؤال أو اقتراح" },
 ];
-const TO_LABEL = { supervisor: "مسؤول الورشة", manager: "المسيّر" };
+const TO_LABEL: Record<ToKey, string> = { supervisor: "مسؤول الورشة", manager: "المسيّر", owner: "المسيّر العام" };
 
 export default function NewRequest() {
   const { mode } = useLocalSearchParams<{ mode?: string }>();
@@ -27,7 +28,8 @@ export default function NewRequest() {
   const { colors } = useTheme();
   const [kind, setKind] = useState<RequestKind>(inquiry ? "written_inquiry" : "leave_exit");
   const spec = KINDS.find((k) => k.kind === kind);
-  const [to, setTo] = useState<"supervisor" | "manager">("supervisor");
+  const [to, setTo] = useState<ToKey | null>(null);
+  const [anonymous, setAnonymous] = useState(false);
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [date, setDate] = useState(todayISO());
@@ -39,7 +41,7 @@ export default function NewRequest() {
   const [hours, setHours] = useState("48");
   const [busy, setBusy] = useState(false);
   const emps = useApi<Employee[]>(inquiry ? "/employees?include_inactive=false" : null);
-  const effTo = spec && !spec.to.includes(to) ? spec.to[0] : to;
+  const effTo: ToKey = spec && to && spec.to.includes(to) ? to : (spec?.to[0] ?? "manager");
 
   const submit = async () => {
     const fields: any =
@@ -48,7 +50,7 @@ export default function NewRequest() {
       : {};
     setBusy(true);
     try {
-      const r = await api.post("/requests", { kind, to: effTo, subject, body, fields, employee_id: inquiry ? empId : undefined, deadline_hours: Number(hours) || 48 });
+      const r = await api.post("/requests", { kind, to: effTo, subject, body, fields, employee_id: inquiry ? empId : undefined, deadline_hours: Number(hours) || 48, anonymous: kind === "complaint" && anonymous });
       toast(inquiry ? "أُرسل الاستفسار الكتابي للعامل" : "تم إرسال الطلب");
       router.replace(`/request/${r.id}` as any);
     } catch (e: any) {
@@ -118,6 +120,9 @@ export default function NewRequest() {
                   </Row>
                   <SwitchRow testID="req-doc" label="لديّ وثيقة تثبت العذر" hint="تُقدَّم للمسؤول في أجل أقصاه المحدّد قانونًا" value={hasDoc} onChange={setHasDoc} />
                 </>
+              ) : null}
+              {kind === "complaint" ? (
+                <SwitchRow testID="req-anonymous" label="إرسال دون اسم" hint={anonymous ? "لن يظهر اسمك ولا منصبك لأي مستلم، وستصلك الردود هنا في حسابك" : "سيظهر اسمك للمستلم"} value={anonymous} onChange={setAnonymous} />
               ) : null}
               {kind === "complaint" || kind === "question" ? <Field testID="req-subject" label="الموضوع" value={subject} onChangeText={setSubject} /> : null}
               <Field testID="req-body" label={kind === "leave_exit" || kind === "absence_excuse" ? "السبب" : "التفاصيل"} value={body} onChangeText={setBody} multiline style={{ minHeight: 110, textAlignVertical: "top", paddingTop: S.sm }} />

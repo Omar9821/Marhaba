@@ -58,6 +58,8 @@ export default function RequestScreen() {
                 <Pill label={r.status_label} tone={STATUS_TONE[r.status]} />
               </Row>
               <T variant="caption">{r.employee_name}{r.position_name ? ` · ${r.position_name}` : ""} · {when(r.created_at)}</T>
+              {r.to_label ? <T variant="caption">موجَّه إلى: {r.to_label}</T> : null}
+              {r.anonymous ? <Pill label={r.is_mine ? "أُرسلت دون اسم — لا يرى المستلم هويتك" : "شكوى مجهولة المصدر"} tone="muted" /> : null}
               {r.overdue ? <Pill label="تجاوز مهلة الرد" tone="error" /> : null}
               <View style={{ height: 1, backgroundColor: colors.divider }} />
               <FieldsView r={r} />

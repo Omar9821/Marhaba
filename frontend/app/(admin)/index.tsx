@@ -1,12 +1,10 @@
 import { useRouter } from "expo-router";
-import { Image } from "expo-image";
-import { LinearGradient } from "expo-linear-gradient";
 import { useState } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useAuth } from "@/src/auth";
-import { HERO_IMAGE } from "@/src/components/report-view";
+import { BrandCard } from "@/src/components/brand";
 import { currentMonth, money, num } from "@/src/format";
 import { useApi } from "@/src/hooks";
 import { usesNativeTabs } from "@/src/navigation";
@@ -43,9 +41,7 @@ export default function AdminDashboard() {
           refreshControl={<RefreshControl refreshing={q.refreshing} onRefresh={q.refresh} tintColor={colors.brandPrimary} />}
         >
           <MonthSwitcher month={month} onChange={setMonth} />
-          <View testID="dashboard-hero-card" style={{ borderRadius: R.lg, overflow: "hidden", backgroundColor: colors.brand }}>
-            <Image source={{ uri: HERO_IMAGE }} style={StyleSheet.absoluteFill} contentFit="cover" />
-            <LinearGradient colors={["rgba(26,32,29,0.15)", "rgba(26,32,29,0.88)"]} style={StyleSheet.absoluteFill} />
+          <BrandCard testID="dashboard-hero-card">
             <View style={{ padding: S.xl, gap: S.xs }}>
               <T variant="label" style={{ color: colors.onBrand }}>إجمالي المنح المستحقة</T>
               <T testID="dashboard-total-bonus" variant="num" style={{ color: colors.onBrand }}>{money(t.payable, cur)}</T>
@@ -60,7 +56,7 @@ export default function AdminDashboard() {
                 </View>
               </Row>
             </View>
-          </View>
+          </BrandCard>
           <Row style={{ gap: S.sm }}>
             <StatTile testID="stat-avg-score" icon="speedometer-outline" label="متوسط الأداء" value={`${num(avg, 1)}%`} />
             <StatTile testID="stat-employees" icon="people-outline" label="موظف نشط" value={String(rep.rows.length)} />

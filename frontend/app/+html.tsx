@@ -19,7 +19,7 @@ export default function Root({ children }: PropsWithChildren) {
         */}
         <link rel="manifest" href="/manifest.json" />
         <link rel="apple-touch-icon" href="/icon-192.png" />
-        <meta name="theme-color" content="#2f5d4b" />
+        <meta name="theme-color" content="#1e5d7c" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <ScrollViewStyleReset />
         <style

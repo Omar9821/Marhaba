@@ -86,16 +86,36 @@ export type HubOverview = { month: string; branches: BranchStat[]; totals: { emp
 export type RequestKind = "complaint" | "leave_exit" | "absence_excuse" | "question" | "written_inquiry";
 export type RequestStatus = "new" | "answered" | "approved" | "rejected" | "issued" | "closed" | "withdrawn";
 export type RequestSummary = {
-  id: string; ref: string; kind: RequestKind; kind_label: string; to: "supervisor" | "manager"; subject: string; status: RequestStatus; status_label: string;
-  employee_id: string; employee_name: string; position_name: string; created_at: string; updated_at: string; due_at: string | null;
+  id: string; ref: string; kind: RequestKind; kind_label: string; to: "supervisor" | "manager" | "owner"; to_label: string; anonymous: boolean; subject: string; status: RequestStatus; status_label: string;
+  employee_id?: string; employee_name: string; position_name: string; created_at: string; updated_at: string; due_at: string | null;
   created_by: string; overdue: boolean; unread: boolean; replies: number; last_text: string;
 };
 export type RequestMsg = { id: string; by_id: string; by_name: string; by_role: string; text: string; at: string; type: "message" | "decision" };
 export type RequestDetail = RequestSummary & {
   fields: Record<string, any>; thread: RequestMsg[]; decision_kind: boolean;
-  can_decide: boolean; can_reply: boolean; can_withdraw: boolean; can_close: boolean;
+  can_decide: boolean; can_reply: boolean; can_withdraw: boolean; can_close: boolean; is_mine?: boolean;
 };
 export type Contact = { user_id: string; name: string; role: string; role_label: string; position_name?: string };
 export type ChatItem = { id: string; user_id: string; name: string; role: string; role_label: string; last_text: string; last_at: string | null; mine: boolean; unread: number };
 export type ChatMsg = { id: string; mine: boolean; text: string; at: string };
 export type InboxSummary = { requests: number; chat: number; announcements: number; total: number };
+
+// ---- سجل مخالفات الموظف وأثرها على المنحة ----
+export type ViolationEffect = {
+  q_before: number | null; q_after: number | null; q_delta: number | null;
+  r_before: number | null; r_after: number | null; r_delta: number | null;
+  t_before: number | null; t_after: number | null; t_delta: number | null;
+};
+export type ViolationEntry = {
+  id: string; date: string; added_at: string | null; updated_at: string | null; added_by: string; added_by_role: string; added_by_label: string; edited: boolean;
+  note: string; loss: number; effect: ViolationEffect;
+  items: { code: string; label: string; count: number; impact: ImpactGroup; impact_label: string }[];
+};
+export type MyViolations = {
+  month: string; entries: ViolationEntry[]; count: number; inspections: number; loss_total: number; amount_visible: boolean;
+  now: { q: number | null; r: number | null; t: number | null }; clean: { q: number | null; r: number | null; t: number | null };
+  rules: { group: string; label: string; text: string }[];
+};
+
+export type HubInboxItem = RequestSummary & { branch_id: string; branch_name: string };
+export type HubInbox = { items: HubInboxItem[]; unread: number; total: number };

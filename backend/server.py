@@ -1235,9 +1235,96 @@ async def put_violation_entry(data: ViolationEntryIn, user=Depends(staff_only)):
     if not counts and not loss and not data.note.strip():
         await db.violation_logs.delete_one(key)
         return {"ok": True, "counts": {}, "deleted": True}
-    doc = {**key, "month": data.date[:7], "counts": counts, "loss": loss, "note": data.note, "by": user.get("name"), "updated_at": now_utc()}
-    await db.violation_logs.update_one(key, {"$set": doc, "$setOnInsert": {"id": new_id()}}, upsert=True)
+    now = now_utc()
+    doc = {**key, "month": data.date[:7], "counts": counts, "loss": loss, "note": data.note, "by": user.get("name"), "by_role": user["role"], "updated_at": now}
+    hist = {"at": now, "by": user.get("name") or "", "by_role": user["role"], "counts": counts, "loss": loss, "note": data.note}
+    await db.violation_logs.update_one(key, {"$set": doc, "$setOnInsert": {"id": new_id(), "created_at": now, "created_by": user.get("name") or "", "created_by_role": user["role"]},
+                                             "$push": {"history": hist}}, upsert=True)
     return {"ok": True, "counts": counts}
+
+
+IMPACT_LABEL = {"days": "التأخرات والغيابات", "hygiene": "الهندام والنظافة", "respect": "الاحترام", "none": "لا يؤثر على المنحة"}
+
+
+def _iso(v) -> Optional[str]:
+    if not v:
+        return None
+    if hasattr(v, "isoformat"):
+        if v.tzinfo is None:
+            v = v.replace(tzinfo=timezone.utc)
+        return v.isoformat()
+    return str(v)
+
+
+async def violation_timeline(emp_id: str, month: str, show_amount: bool) -> dict:
+    """كل المخالفات المسجَّلة على موظف في شهر، بتاريخ ووقت إضافتها وبمن أضافها وأثر كل تفتيش على نتيجة الأداء والمعامل والمنحة.
+    الأثر تراكمي بترتيب الأيام: كل تفتيش = الفرق بين الحساب قبله وبعده."""
+    params = await sheet_params_doc()
+    res = await build_sheet(month, only_employee=emp_id)
+    row = next((r for r in res["rows"] if r["id"] == emp_id), None)
+    if not row:
+        raise HTTPException(404, "الموظف غير موجود")
+    vtypes = {t["code"]: t for t in params["violation_types"]}
+    vmap = params["violation_map"]
+    base_e = {"perf_type": row.get("perf_type"), "post_weight": row.get("post_weight"), "base": row.get("base")}
+
+    def calc(counts: dict, loss: float) -> dict:
+        a = sheet.derive_inputs(vmap, counts)
+        out = sheet.calc_row(res["params"], {**base_e, "hygiene": a["hygiene"], "respect": a["respect"], "losses": loss, "days": a["days"]}, res["pool_weights"], res["pool"])
+        return {"q": out["q"], "r": out["r"], "t": out["t"] if show_amount else None, "s": out["s"] if show_amount else None}
+
+    logs = await db.violation_logs.find({"employee_id": emp_id, "month": month}, {"_id": 0}).sort([("date", 1), ("created_at", 1)]).to_list(500)
+    cum_counts: dict = {}
+    cum_loss = 0.0
+    prev = calc({}, 0.0)
+    clean = prev
+    entries = []
+    for x in logs:
+        for c, n in (x.get("counts") or {}).items():
+            cum_counts[c] = cum_counts.get(c, 0) + int(n)
+        cum_loss += float(x.get("loss") or 0)
+        cur = calc(cum_counts, cum_loss)
+
+        def d(k):
+            return None if cur[k] is None or prev[k] is None else cur[k] - prev[k]
+        items = [{"code": c, "label": (vtypes.get(c) or {}).get("label", c), "count": int(n), "impact": (vtypes.get(c) or {}).get("impact", "none"),
+                  "impact_label": IMPACT_LABEL.get((vtypes.get(c) or {}).get("impact", "none"), "")} for c, n in (x.get("counts") or {}).items() if int(n or 0) > 0]
+        added = x.get("created_at") or x.get("updated_at")
+        entries.append({"id": x.get("id"), "date": x["date"], "added_at": _iso(added), "updated_at": _iso(x.get("updated_at")),
+                        "added_by": x.get("created_by") or x.get("by") or "", "added_by_role": x.get("created_by_role") or x.get("by_role") or "",
+                        "added_by_label": ROLE_LABEL.get(x.get("created_by_role") or x.get("by_role") or "", ""),
+                        "edited": bool(x.get("updated_at") and x.get("created_at") and x["updated_at"] != x["created_at"]) or len(x.get("history") or []) > 1,
+                        "note": x.get("note") or "", "loss": float(x.get("loss") or 0), "items": items,
+                        "effect": {"q_before": prev["q"], "q_after": cur["q"], "q_delta": d("q"), "r_before": prev["r"], "r_after": cur["r"], "r_delta": d("r"),
+                                   "t_before": prev["t"], "t_after": cur["t"], "t_delta": d("t")}})
+        prev = cur
+    entries.reverse()    # الأحدث أولًا
+    p = res["params"]
+    rules = [{"group": "hygiene", "label": IMPACT_LABEL["hygiene"], "text": f"أي مخالفة في هذا الباب تُسقط وزنه كاملًا ({p['w_hygiene'] * 100:g}% من النتيجة)"},
+             {"group": "respect", "label": IMPACT_LABEL["respect"], "text": f"أي مخالفة في هذا الباب تُسقط وزنه كاملًا ({p['w_respect'] * 100:g}% من النتيجة)"},
+             {"group": "days", "label": IMPACT_LABEL["days"], "text": f"كل مخالفة = يوم، والحد {p['days_limit']:g} أيام؛ يتناقص وزن الباب ({p['w_days'] * 100:g}%) بنسبة الأيام"},
+             {"group": "loss", "label": "الخسائر", "text": f"الحد {p['loss_limit']:,.0f} دج؛ يتناقص وزن الباب ({p['w_loss'] * 100:g}%) بنسبة الخسارة"}]
+    return {"month": month, "entries": entries, "count": sum(i["count"] for e in entries for i in e["items"]), "inspections": len(entries),
+            "loss_total": cum_loss, "now": {"q": prev["q"], "r": prev["r"], "t": prev["t"]}, "clean": {"q": clean["q"], "r": clean["r"], "t": clean["t"]},
+            "amount_visible": show_amount, "rules": rules}
+
+
+@api.get("/me/violations")
+async def my_violations(month: Optional[str] = None, user=Depends(current_user)):
+    if not user.get("employee_id"):
+        raise HTTPException(404, "حسابك غير مرتبط بملف موظف بعد")
+    if user["role"] == "employee" and not (await perms_for(user)).get("view_violations"):
+        raise HTTPException(403, "لا تملك هذه الصلاحية")
+    return await violation_timeline(user["employee_id"], month or current_month(), await own_amount_visible(user))
+
+
+@api.get("/employees/{eid}/violations")
+async def employee_violations(eid: str, month: Optional[str] = None, user=Depends(staff_only)):
+    await require(user, "view_violations")
+    if not await in_scope(user, eid):
+        raise HTTPException(404, "الموظف غير موجود")
+    amount = user["role"] == "admin" or bool((await perms_for(user)).get("view_amounts"))
+    return await violation_timeline(eid, month or current_month(), amount)
 
 
 async def own_amount_visible(user: dict) -> bool:
@@ -1462,20 +1549,23 @@ async def push_unsubscribe(data: PushUnsubIn, user=Depends(current_user)):
 # كل طلب = نموذج رقمي (شكوى، إذن خروج، تبرير غياب، سؤال) يرسله العامل إلى مسؤول الورشة أو المسيّر،
 # أو «استفسار كتابي» يرسله المسيّر/المراقب إلى عامل ويجب عليه الرد كتابةً. لكل طلب سلسلة ردود وقرار.
 REQUEST_KINDS = {
-    "complaint": {"label": "شكوى", "to": ["manager"], "decision": False},
+    "complaint": {"label": "شكوى", "to": ["manager", "supervisor", "owner"], "decision": False, "anonymous_ok": True},
     "leave_exit": {"label": "إذن بالخروج", "to": ["supervisor", "manager"], "decision": True},
     "absence_excuse": {"label": "تبرير غياب", "to": ["supervisor", "manager"], "decision": True},
-    "question": {"label": "سؤال / استفسار", "to": ["supervisor", "manager"], "decision": False},
+    "question": {"label": "سؤال / استفسار", "to": ["supervisor", "manager", "owner"], "decision": False},
     "written_inquiry": {"label": "استفسار كتابي", "to": [], "decision": False},
 }
 REQUEST_STATUS = {"new": "جديد", "answered": "تم الرد", "approved": "موافَق عليه", "rejected": "مرفوض", "issued": "تم الصرف",
                   "closed": "مغلق", "withdrawn": "مسحوب"}
 ROLE_LABEL = {"admin": "المسيّر", "inspector": "مسؤول / مراقب", "employee": "عامل", "owner": "المسؤول العام"}
+TO_LABEL = {"supervisor": "مسؤول الورشة", "manager": "المسيّر", "owner": "المسيّر العام"}
+ANON_NAME = "مجهول"
 
 
 class RequestIn(BaseModel):
     kind: Literal["complaint", "leave_exit", "absence_excuse", "question", "written_inquiry"]
-    to: Literal["supervisor", "manager"] = "manager"
+    to: Literal["supervisor", "manager", "owner"] = "manager"
+    anonymous: bool = False                 # شكوى بدون اسم: لا يرى المستلم هوية صاحبها
     subject: str = Field(default="", max_length=140)
     body: str = Field(default="", max_length=3000)
     fields: dict = {}
@@ -1523,14 +1613,32 @@ def _is_staff(user: dict) -> bool:
 
 async def _can_see_request(r: dict, user: dict) -> bool:
     if user["role"] == "admin":
+        if r.get("to") == "owner":      # الموجَّه إلى المسيّر العام لا يراه مسيّر الفرع
+            return bool(user.get("is_owner"))
         return True
     if user["role"] == "inspector":
         if r.get("created_by_id") == user["id"]:
             return True
         if not await in_scope(user, r.get("employee_id")):
             return False
-        return (r["kind"] != "complaint" and r.get("to") == "supervisor") or (r["kind"] == "written_inquiry" and r.get("created_by_role") == "inspector")
+        return r.get("to") == "supervisor" or (r["kind"] == "written_inquiry" and r.get("created_by_role") == "inspector")
     return r.get("employee_id") == user.get("employee_id") and bool(user.get("employee_id"))
+
+
+def _is_author(r: dict, user: dict) -> bool:
+    return user["role"] == "employee" and r.get("employee_id") == user.get("employee_id") and bool(user.get("employee_id"))
+
+
+def _hide_identity(out: dict, r: dict, user: dict) -> dict:
+    """الشكوى المجهولة: يُحجب اسم صاحبها ومنصبه ومعرّفاته عن كل من يراها غير صاحبها."""
+    if not r.get("anonymous") or _is_author(r, user):
+        return out
+    for k in ("employee_id", "created_by_id"):
+        out.pop(k, None)
+    out["employee_name"], out["position_name"], out["created_by"] = ANON_NAME, "", ANON_NAME
+    if isinstance(out.get("thread"), list):
+        out["thread"] = [({**t, "by_name": ANON_NAME, "by_id": None} if t.get("by_role") == "employee" else t) for t in out["thread"]]
+    return out
 
 
 def _req_summary(r: dict, user: dict) -> dict:
@@ -1540,13 +1648,22 @@ def _req_summary(r: dict, user: dict) -> dict:
     last = (r.get("thread") or [])[-1:] or [{}]
     o = _req_iso({k: r.get(k) for k in ("id", "ref", "kind", "to", "subject", "status", "employee_id", "employee_name", "position_name", "created_at", "updated_at", "due_at", "created_by", "created_by_role")})
     o.update({"kind_label": REQUEST_KINDS.get(r["kind"], {"label": "طلب"})["label"], "status_label": REQUEST_STATUS[r["status"]], "overdue": overdue, "unread": bool(unread),
-              "replies": len(r.get("thread") or []), "last_text": (last[0].get("text") or "")[:90]})
-    return o
+              "replies": len(r.get("thread") or []), "last_text": (last[0].get("text") or "")[:90],
+              "to_label": TO_LABEL.get(r.get("to"), ""), "anonymous": bool(r.get("anonymous"))})
+    o.pop("thread", None)
+    return _hide_identity(o, r, user)
 
 
 async def _next_ref() -> str:
     n = await db.requests.count_documents({}) + 1
     return f"REQ-{datetime.now().year}-{n:04d}"
+
+
+async def _request_recipients(to: str, emp_id: str) -> List[str]:
+    """من يُشعَر بطلب جديد: المسيّر العام وحده إذا وُجِّه إليه، وإلا المسيّر (+ مسؤول الورشة المعني إن وُجِّه إليه)."""
+    if to == "owner":
+        return [o["id"] for o in await hub_db.owners.find({}, {"_id": 0, "id": 1}).to_list(20)]
+    return await staff_ids(to == "supervisor", emp_id)
 
 
 @api.get("/requests/kinds")
@@ -1592,7 +1709,8 @@ async def create_request(data: RequestIn, user=Depends(current_user)):
     thread = []
     if data.body.strip():
         thread.append({"id": new_id(), "by_id": user["id"], "by_name": user.get("name") or "", "by_role": user["role"], "text": data.body.strip(), "at": now, "type": "message"})
-    doc = {"id": new_id(), "ref": await _next_ref(), "kind": data.kind, "to": to, "subject": subject, "fields": fields, "status": "new",
+    anonymous = bool(data.anonymous and spec.get("anonymous_ok") and data.kind != "written_inquiry")
+    doc = {"id": new_id(), "ref": await _next_ref(), "kind": data.kind, "to": to, "subject": subject, "fields": fields, "status": "new", "anonymous": anonymous,
            "employee_id": emp["id"], "employee_name": emp["full_name"], "position_name": pos.get("name", ""),
            "created_by": user.get("name") or "", "created_by_id": user["id"], "created_by_role": user["role"],
            "created_at": now, "updated_at": now, "thread": thread,
@@ -1602,7 +1720,8 @@ async def create_request(data: RequestIn, user=Depends(current_user)):
     if data.kind == "written_inquiry":
         notify(await employee_user_ids([emp["id"]]), "استفسار كتابي من الإدارة", doc["subject"], f"/request/{doc['id']}")
     else:
-        notify(await staff_ids(to == "supervisor", emp["id"]), f"{spec['label']} جديد", f"{emp['full_name']}: {doc['subject']}", f"/request/{doc['id']}")
+        who = ANON_NAME if anonymous else emp["full_name"]
+        notify(await _request_recipients(to, emp["id"]), f"{spec['label']} جديد", f"{who}: {doc['subject']}", f"/request/{doc['id']}")
     return {"id": doc["id"], "ref": doc["ref"]}
 
 
@@ -1653,6 +1772,8 @@ async def get_request(rid: str, user=Depends(current_user)):
     out = _req_iso(r)
     out.pop("unread_staff", None)
     out.pop("unread_employee", None)
+    out.update({"to_label": TO_LABEL.get(r.get("to"), ""), "anonymous": bool(r.get("anonymous")), "is_mine": _is_author(r, user)})
+    _hide_identity(out, r, user)
     perms = await perms_for(user)
     out.update({"kind_label": spec["label"], "status_label": REQUEST_STATUS[r["status"]], "decision_kind": spec["decision"],
                 "can_decide": _is_staff(user) and bool(perms.get("decide_requests")) and r["status"] in ("new", "answered", "approved") and spec["decision"],
@@ -1683,7 +1804,8 @@ async def reply_request(rid: str, data: ReplyIn, user=Depends(current_user)):
     if staff:
         notify(await employee_user_ids([r["employee_id"]]), "ردّ على طلبك", f"{user.get('name') or 'الإدارة'}: {data.text.strip()}", f"/request/{rid}")
     else:
-        notify(await staff_ids(r.get("to") == "supervisor" or r["kind"] == "written_inquiry", r["employee_id"]), f"ردّ من {r['employee_name']}", data.text.strip(), f"/request/{rid}")
+        who = ANON_NAME if r.get("anonymous") else r["employee_name"]
+        notify(await _request_recipients("owner" if r.get("to") == "owner" else ("supervisor" if (r.get("to") == "supervisor" or r["kind"] == "written_inquiry") else "manager"), r["employee_id"]), f"ردّ من {who}", data.text.strip(), f"/request/{rid}")
     return {"ok": True}
 
 
@@ -2389,6 +2511,25 @@ async def hub_group_delete(gid: str, _=Depends(owner_only)):
 @hub.get("/branches")
 async def hub_branches(_=Depends(owner_only)):
     return await hub_db.branches.find({}, {"_id": 0, "db_name": 0}).sort("created_at", 1).to_list(200)
+
+
+@hub.get("/inbox")
+async def hub_inbox(status: Optional[str] = None, owner=Depends(owner_only)):
+    """مراسلات المسيّر العام: كل الشكاوى والاستفسارات الموجَّهة إليه من كل الفروع في قائمة واحدة."""
+    viewer = {**owner, "role": "admin", "is_owner": True}
+    items, unread = [], 0
+    for b in await hub_db.branches.find({"active": {"$ne": False}}, {"_id": 0}).sort("created_at", 1).to_list(200):
+        with use_branch(b["db_name"]):
+            q: dict = {"to": "owner"}
+            if status:
+                q["status"] = status
+            for r in await db.requests.find(q, {"_id": 0}).sort("updated_at", -1).to_list(200):
+                o = _req_summary(r, viewer)
+                o["branch_id"], o["branch_name"] = b["id"], b["name"]
+                unread += 1 if o.get("unread") else 0
+                items.append(o)
+    items.sort(key=lambda x: x.get("updated_at") or "", reverse=True)
+    return {"items": items, "unread": unread, "total": len(items)}
 
 
 @hub.get("/activities")

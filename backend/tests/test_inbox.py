@@ -59,10 +59,11 @@ def test_leave_exit_flow(c, H):
     assert c.post("/api/requests", json={"kind": "leave_exit", "fields": {"date": "2027-03-01"}}, headers=H["emp"]).status_code == 400
 
 
-def test_complaint_is_manager_only(c, H):
-    r = c.post("/api/requests", json={"kind": "complaint", "to": "supervisor", "subject": "معاملة", "body": "نص الشكوى"}, headers=H["emp"])
+def test_complaint_default_manager_only(c, H):
+    # شكوى موجَّهة للمسيّر (الافتراضي): سرّية، لا يراها مراقب الورشة
+    r = c.post("/api/requests", json={"kind": "complaint", "subject": "معاملة", "body": "نص الشكوى"}, headers=H["emp"])
     rid = r.json()["id"]
-    assert c.get(f"/api/requests/{rid}", headers=H["insp"]).status_code == 404   # سرّية: للمسيّر فقط
+    assert c.get(f"/api/requests/{rid}", headers=H["insp"]).status_code == 404
     assert c.get(f"/api/requests/{rid}", headers=H["adm"]).json()["to"] == "manager"
     assert c.post(f"/api/requests/{rid}/reply", json={"text": "تم الاستلام وسنحقّق"}, headers=H["adm"]).status_code == 200
     d = c.get(f"/api/requests/{rid}", headers=H["emp"]).json()

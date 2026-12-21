@@ -9,6 +9,7 @@ import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { subscribeOnline, subscribeOutbox } from "@/src/api";
+import { LogoMark } from "@/src/components/brand";
 import { monthLabel, num, shiftMonth } from "@/src/format";
 import { ThemeColors, useTheme } from "@/src/theme";
 
@@ -312,7 +313,9 @@ export function Header({ title, subtitle, back, right }: { title: string; subtit
           {subtitle ? <T variant="caption" numberOfLines={1}>{subtitle}</T> : null}
         </View>
         {right}
+        <LogoMark height={34} />
       </Row>
+      <View style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 2, backgroundColor: colors.accent, opacity: 0.85 }} />
     </View>
   );
 }
