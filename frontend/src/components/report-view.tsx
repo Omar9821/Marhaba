@@ -14,7 +14,7 @@ export function BonusHero({ r, currency = "دج" }: { r: Report; currency?: stri
       <View style={{ padding: S.xl, gap: S.xs }}>
         <Row style={{ justifyContent: "space-between" }}>
           <T variant="label" style={{ color: colors.onBrand }}>المنحة المتوقعة</T>
-          <View style={{ backgroundColor: r.eligible ? colors.success : colors.error, borderRadius: R.pill, paddingHorizontal: S.sm + 2, paddingVertical: 2 }}>
+          <View style={{ backgroundColor: r.eligible ? colors.brandPrimary : colors.error, borderRadius: R.pill, paddingHorizontal: S.sm + 2, paddingVertical: 2 }}>
             <T variant="caption" style={{ color: colors.onSuccess }}>{r.eligible ? "مؤهل للمنحة" : "غير مؤهل"}</T>
           </View>
         </Row>

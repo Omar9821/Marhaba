@@ -3,12 +3,13 @@ import { RefreshControl, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useAuth } from "@/src/auth";
+import { BrandCard } from "@/src/components/brand";
 import { currentMonth, money, num } from "@/src/format";
 import { useApi } from "@/src/hooks";
 import { usesNativeTabs } from "@/src/navigation";
 import { useTheme } from "@/src/theme";
 import { SheetParams, SheetRow, typeBaseLabel, typeLabel, typeOf } from "@/src/types";
-import { Card, EmptyState, ErrorView, Header, LineItem, Loading, MonthSwitcher, Pill, ProgressBar, S, SyncBadge, T } from "@/src/ui";
+import { Card, EmptyState, ErrorView, Header, LineItem, Loading, MonthSwitcher, ProgressBar, S, SyncBadge, T } from "@/src/ui";
 
 const pct = (v: number | null) => (v === null ? "—" : `${num(v * 100, 1)}%`);
 
@@ -33,13 +34,17 @@ export default function MyPerformance() {
       ) : r ? (
         <ScrollView contentContainerStyle={{ padding: S.lg, gap: S.lg, paddingBottom: (usesNativeTabs ? insets.bottom : 0) + S.xl }} refreshControl={<RefreshControl refreshing={q.refreshing} onRefresh={q.refresh} tintColor={colors.brandPrimary} />}>
           <MonthSwitcher month={month} onChange={setMonth} />
-          <Card style={{ gap: S.sm }} testID="bonus-hero-card">
-            <T variant="label">{r.t === null ? "نتيجة الأداء" : "المنحة المستحقة"} — {typeLabel(q.data?.params.commission_types, r.perf_type)}</T>
-            <T testID="final-bonus-value" variant="num">{r.t === null ? pct(r.q) : money(r.t)}</T>
-            {r.t === null ? null : <Row2 label="نتيجة الأداء" value={pct(r.q)} />}
-            <ProgressBar value={r.q ?? 0} />
-            <Pill label={r.status || "—"} tone={r.status === "✔" ? "success" : "warning"} />
-          </Card>
+          <BrandCard testID="bonus-hero-card">
+            <View style={{ padding: S.xl, gap: S.sm }}>
+              <T variant="label" style={{ color: "#ffffff", opacity: 0.9 }}>{r.t === null ? "نتيجة الأداء" : "المنحة المستحقة"} — {typeLabel(q.data?.params.commission_types, r.perf_type)}</T>
+              <T testID="final-bonus-value" variant="num" style={{ color: "#ffffff" }}>{r.t === null ? pct(r.q) : money(r.t)}</T>
+              {r.t === null ? null : <T variant="body" style={{ color: "#ffffff", opacity: 0.9 }}>نتيجة الأداء: {pct(r.q)}</T>}
+              <ProgressBar value={r.q ?? 0} onDark />
+              <View style={{ alignSelf: "flex-end", backgroundColor: "rgba(255,255,255,0.16)", borderRadius: 999, paddingHorizontal: S.md, paddingVertical: 4 }}>
+                <T variant="caption" style={{ color: "#ffffff" }}>{r.status === "✔" ? "✔ مستوفٍ للشروط" : r.status || "—"}</T>
+              </View>
+            </View>
+          </BrandCard>
           <Card style={{ gap: 0 }}>
             <T variant="h2" style={{ paddingBottom: S.sm }}>تفاصيل الحساب</T>
             <LineItem label="الهندام والنظافة" value={r.hygiene === null ? "—" : `${num(r.hygiene * 100, 1)}% (معامل ${r.c === null ? "—" : num(r.c, 3)})`} />
@@ -69,6 +74,4 @@ export default function MyPerformance() {
   );
 }
 
-function Row2({ label, value }: { label: string; value: string }) {
-  return <LineItem label={label} value={value} strong />;
-}
+

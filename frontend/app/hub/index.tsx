@@ -4,6 +4,7 @@ import { RefreshControl, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useAuth } from "@/src/auth";
+import { BrandCard } from "@/src/components/brand";
 import { currentMonth, money, num } from "@/src/format";
 import { useApi } from "@/src/hooks";
 import { useTheme } from "@/src/theme";
@@ -47,15 +48,17 @@ export default function HubHome() {
           refreshControl={<RefreshControl refreshing={q.refreshing} onRefresh={q.refresh} tintColor={colors.brandPrimary} />}>
           <MonthSwitcher month={month} onChange={setMonth} />
 
-          <View style={{ backgroundColor: colors.brandPrimary, borderRadius: R.lg, padding: S.lg, gap: S.sm }}>
-            <T variant="caption" style={{ color: colors.onBrandPrimary, opacity: 0.85 }}>متوسط الأداء في كل الفروع</T>
-            <T variant="h1" style={{ color: colors.onBrandPrimary }}>{pct(d.totals.avg_q)}</T>
-            <ProgressBar value={d.totals.avg_q ?? 0} />
-            <Row style={{ gap: S.lg, flexWrap: "wrap" }}>
-              <T variant="caption" style={{ color: colors.onBrandPrimary }}>{d.branches.length} فروع</T>
-              <T variant="caption" style={{ color: colors.onBrandPrimary }}>{d.totals.employees} موظفًا</T>
-            </Row>
-          </View>
+          <BrandCard>
+            <View style={{ padding: S.lg, gap: S.sm }}>
+              <T variant="caption" style={{ color: "#ffffff", opacity: 0.85 }}>متوسط الأداء في كل الفروع</T>
+              <T variant="h1" style={{ color: "#ffffff" }}>{pct(d.totals.avg_q)}</T>
+              <ProgressBar value={d.totals.avg_q ?? 0} onDark />
+              <Row style={{ gap: S.lg, flexWrap: "wrap" }}>
+                <T variant="caption" style={{ color: "#ffffff" }}>{d.branches.length} فروع</T>
+                <T variant="caption" style={{ color: "#ffffff" }}>{d.totals.employees} موظفًا</T>
+              </Row>
+            </View>
+          </BrandCard>
 
           <Row style={{ gap: S.sm }}>
             <StatTile testID="hub-turnover" icon="trending-up-outline" label="رقم الأعمال" value={money(d.totals.turnover)} />

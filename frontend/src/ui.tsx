@@ -204,13 +204,14 @@ export function Pill({ label, tone = "brand", testID }: { label: string; tone?: 
   );
 }
 
-export function ProgressBar({ value, tone }: { value: number; tone?: keyof ThemeColors }) {
+export function ProgressBar({ value, tone, onDark }: { value: number; tone?: keyof ThemeColors; onDark?: boolean }) {
   const { colors } = useTheme();
   const v = Math.max(0, Math.min(1, value));
-  const color = colors[tone ?? (value >= 1 ? "success" : value >= 0.7 ? "brandPrimary" : value >= 0.5 ? "warning" : "error")];
+  // أزرق الهوية للنتائج الجيدة، أحمر الهوية للضعيفة (لا أخضر)
+  const color = onDark ? "#ffffff" : colors[tone ?? (value >= 0.7 ? "brandPrimary" : value >= 0.5 ? "warning" : "accent")];
   return (
-    <View style={{ height: 8, borderRadius: 4, backgroundColor: colors.surfaceTertiary, overflow: "hidden", flexDirection: "row-reverse" }}>
-      <View style={{ width: `${v * 100}%`, backgroundColor: color, borderRadius: 4 }} />
+    <View style={{ height: 10, borderRadius: 5, backgroundColor: onDark ? "rgba(255,255,255,0.22)" : colors.surfaceTertiary, overflow: "hidden", flexDirection: "row-reverse" }}>
+      <View style={{ width: `${v * 100}%`, backgroundColor: color, borderRadius: 5 }} />
     </View>
   );
 }

@@ -27,9 +27,9 @@ const light = {
   accent: "#eb1b28",
   onAccent: "#ffffff",
 
-  success: "#107c41",
+  success: "#1e5d7c",
   onSuccess: "#ffffff",
-  warning: "#b87400",
+  warning: "#b4421a",
   onWarning: "#ffffff",
   error: "#c8121f",
   onError: "#ffffff",
@@ -40,8 +40,8 @@ const light = {
   borderStrong: "#9db3c1",
   divider: "#e5ecf0",
 
-  successSoft: "#e3f3ea",
-  warningSoft: "#fbf0dc",
+  successSoft: "#e3eef5",
+  warningSoft: "#fbebe4",
   errorSoft: "#fde7e9",
   scrim: "rgba(16,32,43,0.45)",
 };
