@@ -3,12 +3,15 @@ import { View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { useRouter } from "expo-router";
+
 import { api } from "@/src/api";
+import { useAuth } from "@/src/auth";
 import { parseNum } from "@/src/components/sheet-ui";
 import { currentMonth, money, monthLabel, shiftMonth } from "@/src/format";
 import { useApi } from "@/src/hooks";
 import { useTheme } from "@/src/theme";
-import { Btn, Card, Chip, ChipRow, Field, Header, Loading, S, T, useToast } from "@/src/ui";
+import { Btn, Card, Chip, ChipRow, EmptyState, Field, Header, Loading, S, T, useToast } from "@/src/ui";
 
 const ROLES: [string, string][] = [["commercial", "عون تجاري"], ["workshop_head", "مسؤول الورشة"], ["cutting_head", "مسؤول التقطيع"], ["cutter", "عون تقطيع"], ["team", "فريق / محصّل"]];
 const ROLE_LABEL = Object.fromEntries(ROLES);
@@ -20,6 +23,21 @@ const INPUTS: [string, string][] = [
 ];
 
 export default function BonusMonthScreen() {
+  const { user } = useAuth();
+  const router = useRouter();
+  if (user?.branch && user.branch.activity !== "workshop") {
+    return (
+      <View style={{ flex: 1 }}>
+        <Header title="منح الأداء الشهرية" back />
+        <EmptyState icon="construct-outline" title="هذا النظام خاص بورشة الزجاج" subtitle="فرعك يعمل بأنواع العمولة التي أضفتها في الإعدادات ← أنواع العمولة، وتُحسب منحة كل موظف من تبويب «الأداء»." />
+        <View style={{ padding: S.lg }}><Btn title="فتح أنواع العمولة" onPress={() => router.replace("/settings/commission-types" as any)} /></View>
+      </View>
+    );
+  }
+  return <BonusMonthBody />;
+}
+
+function BonusMonthBody() {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const toast = useToast();
