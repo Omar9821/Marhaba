@@ -1003,6 +1003,9 @@ class CommissionTypeIn(BaseModel):
     share: float = Field(default=0, ge=0, le=1)
     base_label: str = ""
     unit: str = ""
+    threshold: float = Field(default=0, ge=0)      # عتبة على الأساس (لكل موظف): العمولة على ما فوقها فقط
+    rate2: float = Field(default=0, ge=0)          # نسبة الشريحة الثانية (اختياري)
+    tier_cap: float = Field(default=0, ge=0)       # سقف الشريحة الأولى فوق العتبة (اختياري)
 
 
 class ViolationTypeIn(BaseModel):
@@ -1022,6 +1025,7 @@ class SheetParamsIn(BaseModel):
     w_days: float = Field(ge=0)
     fund_ratio: float = Field(ge=0, le=1)
     pool_rate: float = Field(ge=0, le=1)
+    pool_threshold: float = Field(default=0, ge=0)   # عتبة رقم أعمال الفرع للمجمَّع الموزَّع بالوزن
     commission_types: Optional[List[CommissionTypeIn]] = None
     violation_types: Optional[List[ViolationTypeIn]] = None
     # حقول النسخة السابقة (تُقبل للتوافق فقط)

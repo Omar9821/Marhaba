@@ -22,11 +22,12 @@ DEFAULT_PARAMS = {
     "share_cutting": 0.4,      # O6  الحصة المشروطة بالأداء (تقطيع)
     "fund_ratio": 1.0,         # G2  نسبة الفرق للصندوق الترفيهي
     "pool_rate": 0.01,         # G3  نسبة المجمَّع الموزَّع على العمال
+    "pool_threshold": 0.0,     # عتبة رقم أعمال الفرع: المجمَّع يُحسب على ما فوقها فقط (0 = على كل الرقم)
 }
 
 # أنواع العمولة مرنة: كل نوع {id, label, kind: rate|pool, rate, share, base_label, unit}
-#   rate = عمولة على أساس يُدخله المسير (رقم أعمال/مبالغ مستردة/أمتار/…): المنحة القصوى = الأساس × rate
-#          والحصة المشروطة بالأداء = share
+#   rate = عمولة على أساس يُدخله المسير (رقم أعمال/مبالغ مستردة/أمتار/قطع/…): المنحة القصوى = (الأساس − threshold) × rate
+#          وإن وُجد tier_cap وrate2: rate على أول tier_cap فوق العتبة ثم rate2 على ما زاد. الحصة المشروطة بالأداء = share
 #   pool = بلا أساس: يوزَّع عليه المجمَّع (رقم الأعمال × pool_rate) حسب وزن المنصب
 # القيم الافتراضية هي الأنواع الأربعة الأصلية في ملف Excel.
 DEFAULT_COMMISSION_TYPES = [
@@ -54,10 +55,20 @@ def clean_commission_types(lst) -> list:
         kind = "pool" if t.get("kind") == "pool" else "rate"
         out.append({"id": tid, "label": str(t.get("label") or tid).strip() or tid, "kind": kind,
                     "rate": max(0.0, _n(t.get("rate"))), "share": min(1.0, max(0.0, _n(t.get("share")))),
+                    "threshold": max(0.0, _n(t.get("threshold"))), "rate2": max(0.0, _n(t.get("rate2"))), "tier_cap": max(0.0, _n(t.get("tier_cap"))),
                     "base_label": str(t.get("base_label") or "").strip(), "unit": str(t.get("unit") or "").strip()})
     if not any(t["kind"] == "pool" for t in out):
         out.append(dict(DEFAULT_COMMISSION_TYPES[3]))
     return out
+
+
+def commission_amount(base: float, t: dict) -> float:
+    """المنحة القصوى لأساس معيّن: على ما فوق العتبة فقط، بشريحة واحدة أو شريحتين."""
+    x = max(0.0, float(base) - _n(t.get("threshold")))
+    cap, r2 = _n(t.get("tier_cap")), _n(t.get("rate2"))
+    if cap > 0 and r2 > 0:
+        return t["rate"] * min(x, cap) + r2 * max(0.0, x - cap)
+    return t["rate"] * x
 
 
 def type_map(p: dict) -> dict:
@@ -142,7 +153,7 @@ def calc_row(p: dict, e: dict, pool_total_w: float, pool: float) -> dict:
 
     s = None
     if base is not None:
-        s = base * rate
+        s = commission_amount(base, ctype)
     elif pw is not None and pool_total_w > 0 and pool > 0:
         s = pool * pw / pool_total_w
     t = s * r if (s is not None and r is not None) else None
@@ -151,7 +162,7 @@ def calc_row(p: dict, e: dict, pool_total_w: float, pool: float) -> dict:
     if q is None:
         status = "أدخل نتائج المؤشرات"
     elif base is not None:
-        status = "حدّد النسبة / سعر المتر في صف المعاملات" if _n(rate) == 0 else "✔"
+        status = "حدّد النسبة / سعر المتر في صف المعاملات" if _n(rate) == 0 else ("دون العتبة" if (s == 0 and _n(ctype.get("threshold")) > 0) else "✔")
     elif pw is None:
         status = "أدخل وزن المنصب"
     elif pool == 0:
@@ -164,7 +175,7 @@ def calc_row(p: dict, e: dict, pool_total_w: float, pool: float) -> dict:
 def calc_sheet(params: Optional[dict], turnover, employees: list) -> dict:
     """employees: قائمة صفوف بنفس مفاتيح calc_row (+ id)."""
     p = merge_params(params)
-    pool = _n(turnover) * p["pool_rate"]                                   # K3
+    pool = max(0.0, _n(turnover) - p["pool_threshold"]) * p["pool_rate"]    # K3 (على ما فوق عتبة الفرع إن وُجدت)
     # O3: مجموع أوزان الصفوف التي ليس لها أساس عمولة
     tmap = type_map(p)
     pool_w = sum(_n(e.get("post_weight")) for e in employees if not _has_base(e, tmap))

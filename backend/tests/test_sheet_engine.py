@@ -47,3 +47,25 @@ def test_violations_feed_sheet():
     row = {"name": "x", "perf_type": "pool", "post_weight": 1, "hygiene": d["hygiene"], "respect": d["respect"], "days": d["days"], "losses": None}
     q = calc_sheet(None, 1000000, [row])["rows"][0]["q"]
     assert abs(q - (0 + 0.04 + 0.08 * (1 - 3 / 4)) / (0.06 + 0.04 + 0.08)) < 1e-9
+
+
+def test_commission_threshold_tiers_and_pool_threshold():
+    import pytest
+    from sheet_engine import calc_sheet, merge_params
+    types = [{"id": "agent", "label": "عون", "kind": "rate", "rate": 0.002, "share": 0.4, "threshold": 6_000_000, "rate2": 0.003, "tier_cap": 20_000_000, "base_label": "المحصَّل", "unit": "دج"},
+             {"id": "piece", "label": "قطعة", "kind": "rate", "rate": 20, "share": 0.4, "threshold": 100, "base_label": "قطع", "unit": "قطعة"},
+             {"id": "pool", "label": "عامل", "kind": "pool"}]
+    base = {"hygiene": 1, "respect": "نعم", "losses": 0, "days": 0}
+    emps = [{"id": "a", **base, "perf_type": "agent", "base": 36_000_000},       # فوق العتبة 30 م: 0.2%×20م + 0.3%×10م = 70,000
+            {"id": "b", **base, "perf_type": "agent", "base": 5_000_000},        # دون العتبة: صفر
+            {"id": "c", **base, "perf_type": "piece", "base": 130},              # (130-100)×20 = 600
+            {"id": "d", **base, "perf_type": "pool", "post_weight": 1},
+            {"id": "e", **base, "perf_type": "pool", "post_weight": 1}]
+    res = calc_sheet({"commission_types": types, "pool_rate": 0.003, "pool_threshold": 18_000_000}, 24_000_000, emps)
+    rows = {r["id"]: r for r in res["rows"]}
+    assert rows["a"]["s"] == pytest.approx(70_000) and rows["b"]["s"] == 0 and rows["c"]["s"] == pytest.approx(600)
+    assert res["pool"] == pytest.approx(18_000)                                   # 0.3% × (24م − 18م)
+    assert rows["d"]["s"] == pytest.approx(9_000) and rows["b"]["status"] == "دون العتبة"
+    # دون عتبة الفرع لا مجمَّع
+    assert calc_sheet({"pool_rate": 0.003, "pool_threshold": 18_000_000}, 10_000_000, emps)["pool"] == 0
+    assert merge_params({})["pool_threshold"] == 0

@@ -37,13 +37,13 @@ export type CompanyReport = {
 
 // ---- جدول الأداء والمردودية (نموذج Excel) ----
 export type PerfType = string; // معرّف نوع عمولة (قابل للتعديل من الإعدادات)
-export type CommissionType = { id: string; label: string; kind: "rate" | "pool"; rate: number; share: number; base_label: string; unit: string };
+export type CommissionType = { id: string; label: string; kind: "rate" | "pool"; rate: number; share: number; base_label: string; unit: string; threshold?: number; rate2?: number; tier_cap?: number };
 export type ImpactGroup = "days" | "hygiene" | "respect" | "none";
 export const IMPACT_LABEL: Record<ImpactGroup, string> = { days: "التأخرات والغيابات", hygiene: "الهندام والنظافة", respect: "الاحترام", none: "لا يؤثر" };
 export type ViolationType = { code: string; label: string; impact: ImpactGroup; active: boolean };
 export type SheetParams = {
   pass_threshold: number; w_hygiene: number; w_respect: number; loss_limit: number; w_loss: number; days_limit: number; w_days: number;
-  fund_ratio: number; pool_rate: number;
+  fund_ratio: number; pool_rate: number; pool_threshold: number;
   commission_types: CommissionType[]; violation_types: ViolationType[];
 };
 export const typeOf = (types: CommissionType[] | undefined, id: string | undefined) => (types ?? []).find((t) => t.id === id);

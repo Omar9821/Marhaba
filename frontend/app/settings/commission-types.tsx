@@ -11,13 +11,25 @@ import { useTheme } from "@/src/theme";
 import { SheetParams } from "@/src/types";
 import { Btn, Card, Chip, Field, Header, Icon, Loading, Row, S, T, useToast } from "@/src/ui";
 
-type Form = { id: string; label: string; kind: "rate" | "pool"; base_label: string; unit: string; rate: string; share: string };
+type Form = { id: string; label: string; kind: "rate" | "pool"; base_label: string; unit: string; rate: string; share: string; threshold: string; rate2: string; tier_cap: string };
 const isMoney = (u: string) => !u.trim() || u.trim() === "دج";
 
 const toForm = (t: SheetParams["commission_types"][number]): Form => ({
   id: t.id, label: t.label, kind: t.kind, base_label: t.base_label, unit: t.unit,
   rate: String(Math.round((isMoney(t.unit) ? t.rate * 100 : t.rate) * 1e6) / 1e6), share: String(Math.round(t.share * 100 * 1e6) / 1e6),
+  threshold: String(t.threshold ?? 0), tier_cap: String(t.tier_cap ?? 0),
+  rate2: String(Math.round((isMoney(t.unit) ? (t.rate2 ?? 0) * 100 : (t.rate2 ?? 0)) * 1e6) / 1e6),
 });
+
+const mk = (id: string, label: string, base_label: string, unit: string, rate: string, threshold: string, share = "40"): Form =>
+  ({ id, label, kind: "rate", base_label, unit, rate, share, threshold, rate2: "0", tier_cap: "0" });
+const POOL: Form = { id: "pool", label: "عامل (مجمَّع)", kind: "pool", base_label: "", unit: "", rate: "0", share: "0", threshold: "0", rate2: "0", tier_cap: "0" };
+// قوالب جاهزة تملأ النموذج فقط (لا تُحفظ إلا بالضغط على «حفظ») ويمكن تعديل كل رقم فيها
+const PRESETS: { label: string; items: Form[] }[] = [
+  { label: "جملة: عون تجاري", items: [mk("agent", "عون تجاري", "المبالغ المحصَّلة (دون عروض الجذب)", "دج", "0.3", "6000000"), POOL] },
+  { label: "تجزئة: عون تجاري", items: [mk("agent", "عون تجاري", "المبالغ المحصَّلة", "دج", "0.3", "2000000"), POOL] },
+  { label: "تركيب: بالقطعة", items: [mk("piece", "تركيب", "عدد القطع المنتجة والمركّبة", "قطعة", "20", "0"), POOL] },
+];
 
 export default function CommissionTypesScreen() {
   const { colors } = useTheme();
@@ -41,7 +53,10 @@ export default function CommissionTypesScreen() {
       const share = parseNum(it.share) ?? 0;
       if (it.kind === "rate" && rate < 0) return toast(`قيمة غير صالحة في «${it.label}»`, "error");
       if (share < 0 || share > 100) return toast(`الحصة المشروطة في «${it.label}» بين 0 و100%`, "error");
-      out.push({ id: it.id, label: it.label.trim(), kind: it.kind, base_label: it.base_label.trim(), unit: it.unit.trim(),
+      const thr = parseNum(it.threshold) ?? 0, cap = parseNum(it.tier_cap) ?? 0, r2 = parseNum(it.rate2) ?? 0;
+      if (thr < 0 || cap < 0 || r2 < 0) return toast(`قيمة غير صالحة في «${it.label}»`, "error");
+      out.push({ threshold: it.kind === "pool" ? 0 : thr, tier_cap: it.kind === "pool" ? 0 : cap,
+        rate2: it.kind === "pool" ? 0 : isMoney(it.unit) ? r2 / 100 : r2, id: it.id, label: it.label.trim(), kind: it.kind, base_label: it.base_label.trim(), unit: it.unit.trim(),
         rate: it.kind === "pool" ? 0 : isMoney(it.unit) ? rate / 100 : rate, share: it.kind === "pool" ? 0 : share / 100 });
     }
     setSaving(true);
@@ -62,7 +77,13 @@ export default function CommissionTypesScreen() {
       {q.loading ? <Loading /> : (
         <>
           <KeyboardAwareScrollView bottomOffset={90} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: S.lg, gap: S.lg, paddingBottom: S.xl }}>
-            <T variant="caption">«عمولة على أساس»: المنحة القصوى = الأساس الذي يكتبه المسير × النسبة (أو سعر الوحدة)، والحصة المشروطة بالأداء تتأثر بنتيجة التفتيش. «مجمَّع»: لا أساس له، يُوزَّع عليه المجمَّع حسب وزن المنصب.</T>
+            <T variant="caption">«عمولة على أساس» (رقم أعمال، مبالغ محصَّلة، قطع مركّبة، أو أي أساس): المنحة القصوى = (الأساس الذي يكتبه المسير − العتبة) × النسبة أو سعر الوحدة، مع شريحة ثانية اختيارية، والحصة المشروطة بالأداء تتأثر بنتيجة التفتيش. «مجمَّع»: لا أساس له، يُوزَّع عليه المجمَّع حسب وزن المنصب.</T>
+            <Card style={{ gap: S.sm }}>
+              <T variant="label" color="muted">قوالب جاهزة (تملأ الحقول لتعدّلها ثم تحفظ)</T>
+              <Row style={{ gap: S.sm, flexWrap: "wrap" }}>
+                {PRESETS.map((p) => <Chip key={p.label} label={p.label} selected={false} onPress={() => setItems(p.items.map((x) => ({ ...x })))} />)}
+              </Row>
+            </Card>
             {items.map((it, i) => {
               const money = isMoney(it.unit);
               return (
@@ -85,6 +106,9 @@ export default function CommissionTypesScreen() {
                       <Field testID={`ctype-base-${i}`} label="اسم الأساس" value={it.base_label} onChangeText={(v) => upd(i, "base_label", v)} placeholder="رقم الأعمال / المتر المربع / المبالغ المستردة" />
                       <Field testID={`ctype-unit-${i}`} label="وحدة الأساس" value={it.unit} onChangeText={(v) => upd(i, "unit", v)} placeholder="دج أو متر أو م²…" hint="«دج» ← النسبة بالمئة من المبلغ · أي وحدة أخرى ← سعر الوحدة بالدينار" />
                       <Field testID={`ctype-rate-${i}`} label={money ? "نسبة العمولة (%)" : `سعر الوحدة (دج لكل ${it.unit.trim()})`} value={it.rate} onChangeText={(v) => upd(i, "rate", v)} keyboardType="decimal-pad" />
+                      <Field testID={`ctype-threshold-${i}`} label={`العتبة لكل عون (${it.unit.trim() || "دج"})`} value={it.threshold} onChangeText={(v) => upd(i, "threshold", v)} keyboardType="decimal-pad" hint="تُحسب العمولة على ما يتجاوز هذه العتبة فقط. اتركها 0 لتُحسب على كامل الأساس" />
+                      <Field testID={`ctype-cap-${i}`} label="سقف الشريحة الأولى فوق العتبة (اختياري)" value={it.tier_cap} onChangeText={(v) => upd(i, "tier_cap", v)} keyboardType="decimal-pad" hint="اتركه 0 إن لم توجد شريحة ثانية" />
+                      {parseNum(it.tier_cap) ? <Field testID={`ctype-rate2-${i}`} label={money ? "نسبة الشريحة الثانية (%)" : "سعر وحدة الشريحة الثانية (دج)"} value={it.rate2} onChangeText={(v) => upd(i, "rate2", v)} keyboardType="decimal-pad" hint="تُطبَّق على ما زاد عن سقف الشريحة الأولى" /> : null}
                       <Field testID={`ctype-share-${i}`} label="الحصة المشروطة بالأداء (%)" value={it.share} onChangeText={(v) => upd(i, "share", v)} keyboardType="decimal-pad" hint="النسبة من العمولة التي تتأثر بنتيجة الأداء" />
                     </>
                   ) : <T variant="caption">يُوزَّع عليهم المجمَّع بنسبة وزن المنصب المكتوب في ملف الموظف.</T>}
@@ -92,7 +116,7 @@ export default function CommissionTypesScreen() {
               );
             })}
             <Btn testID="ctype-add" title="إضافة نوع عمولة" variant="secondary" icon="add"
-              onPress={() => setItems((s) => [...s, { id: "t" + uid().slice(-8), label: "", kind: "rate", base_label: "", unit: "دج", rate: "0", share: "40" }])} />
+              onPress={() => setItems((s) => [...s, { id: "t" + uid().slice(-8), label: "", kind: "rate", base_label: "", unit: "دج", rate: "0", share: "40", threshold: "0", rate2: "0", tier_cap: "0" }])} />
           </KeyboardAwareScrollView>
           <View style={{ padding: S.lg, paddingBottom: insets.bottom + S.md, backgroundColor: colors.surface, borderTopWidth: 1, borderTopColor: colors.border }}>
             <Btn testID="ctype-save" title="حفظ" onPress={save} loading={saving} />

@@ -26,6 +26,7 @@ const GROUPS: { title: string; defs: Def[] }[] = [
     { key: "w_days", label: "وزن التأخرات والغيابات", unit: "%", scale: 100 },
   ] },
   { title: "المجمَّع والصندوق الترفيهي", defs: [
+    { key: "pool_threshold", label: "عتبة رقم أعمال الفرع للمجمَّع", unit: "دج", scale: 1, hint: "يُحسب المجمَّع على ما يتجاوز هذه العتبة فقط (0 = على كامل رقم الأعمال)" },
     { key: "pool_rate", label: "نسبة المجمَّع الموزَّع على العمال", unit: "% من رقم الأعمال", scale: 100 },
     { key: "fund_ratio", label: "نسبة الفرق للصندوق الترفيهي", unit: "%", scale: 100 },
   ] },
