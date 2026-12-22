@@ -78,6 +78,7 @@ logger = logging.getLogger(__name__)
 #   sheet_months       {month, turnover}                              رقم أعمال الشركة المحصَّل الصافي
 #   sheet_entries      {employee_id, month, hygiene, respect, losses, days, base}  unique(employee_id,month)
 #   violation_entries  (قديم، يُرحَّل إلى violation_logs)
+#   daily_output       {employee_id, date, month, qty}  الإنتاج اليومي (قطع…) للأنواع ذات الأساس اليومي
 #   violation_logs     {employee_id, date, month, counts:{code:int}, loss (دج), note}  unique(employee_id,date)
 #                      ← عدة تفتيشات في الشهر: كل تاريخ سجل مستقل، والشهر = مجموعها
 #   announcements      {id, title, body, audience: all|employees|inspectors|selected, employee_ids, created_by, read_by:[user_id]}
@@ -104,6 +105,7 @@ INDEXES: dict[str, list[IndexModel]] = {
     "sheet_months": [IndexModel([("month", ASCENDING)], name="month", unique=True)],
     "sheet_entries": [IndexModel([("employee_id", ASCENDING), ("month", ASCENDING)], name="emp_month", unique=True)],
     "violation_entries": [IndexModel([("employee_id", ASCENDING), ("month", ASCENDING)], name="emp_month", unique=True)],
+    "daily_output": [IndexModel([("employee_id", ASCENDING), ("date", ASCENDING)], name="emp_date", unique=True)],
     "violation_logs": [IndexModel([("employee_id", ASCENDING), ("date", ASCENDING)], name="emp_date", unique=True),
                        IndexModel([("month", ASCENDING)], name="month")],
     "announcements": [IndexModel([("id", ASCENDING)], name="id", unique=True),
@@ -1006,6 +1008,7 @@ class CommissionTypeIn(BaseModel):
     threshold: float = Field(default=0, ge=0)      # عتبة على الأساس (لكل موظف): العمولة على ما فوقها فقط
     rate2: float = Field(default=0, ge=0)          # نسبة الشريحة الثانية (اختياري)
     tier_cap: float = Field(default=0, ge=0)       # سقف الشريحة الأولى فوق العتبة (اختياري)
+    daily: bool = False                            # الأساس إنتاج يومي: العتبة يومية والفارق فوقها يُجمع في الشهر
 
 
 class ViolationTypeIn(BaseModel):
@@ -1105,6 +1108,33 @@ async def month_violations(month: str) -> dict:
     return out
 
 
+async def month_output(month: str) -> dict:
+    """{employee_id: {date: qty}} للإنتاج اليومي في الشهر."""
+    out: dict = {}
+    for x in await db.daily_output.find({"month": month}, {"_id": 0}).to_list(50000):
+        out.setdefault(x["employee_id"], {})[x["date"]] = float(x.get("qty") or 0)
+    return out
+
+
+class OutputEntryIn(BaseModel):
+    employee_id: str
+    date: str = Field(pattern=DATE_RE)
+    qty: float = Field(default=0, ge=0)
+
+
+@api.put("/output/entry")
+async def put_output_entry(data: OutputEntryIn, user=Depends(staff_only)):
+    await require(user, "edit_violations")
+    if not await db.employees.find_one({"id": data.employee_id}, {"_id": 1}) or not await in_scope(user, data.employee_id):
+        raise HTTPException(404, "الموظف غير موجود")
+    key = {"employee_id": data.employee_id, "date": data.date}
+    if not data.qty:
+        await db.daily_output.delete_one(key)
+    else:
+        await db.daily_output.update_one(key, {"$set": {**key, "month": data.date[:7], "qty": data.qty, "by": user.get("name"), "updated_at": now_utc()}}, upsert=True)
+    return {"ok": True}
+
+
 async def build_sheet(month: str, only_employee: Optional[str] = None) -> dict:
     params = await sheet_params_doc()
     m = await db.sheet_months.find_one({"month": month}, {"_id": 0})
@@ -1112,9 +1142,14 @@ async def build_sheet(month: str, only_employee: Optional[str] = None) -> dict:
     emps = await db.employees.find({"$or": [{"status": "active"}, {"id": only_employee}]} if only_employee else {"status": "active"}, {"_id": 0}).sort("created_at", 1).to_list(2000)
     entries = {x["employee_id"]: x for x in await db.sheet_entries.find({"month": month}, {"_id": 0}).to_list(2000)}
     vio = await month_violations(month)
+    tmap = sheet.type_map(params)
+    outs = await month_output(month)
     rows_in = []
     for e in emps:
-        x = entries.get(e["id"], {})
+        x = dict(entries.get(e["id"], {}))
+        t = tmap.get(e.get("perf_type", "pool"))
+        if t and t["kind"] == "rate" and t.get("daily"):
+            x["base"] = sheet.daily_excess(outs.get(e["id"], {}).values(), t)   # مجموع الفارق فوق العتبة اليومية
         v = vio.get(e["id"], {"counts": {}, "loss": 0.0, "dates": []})
         auto = sheet.derive_inputs(params["violation_map"], v["counts"])  # الهندام/الاحترام/الأيام تُحسب تلقائيًا من سجل المخالفات
         rows_in.append({"id": e["id"], "name": e["full_name"], "perf_type": e.get("perf_type", "pool"),
@@ -1281,6 +1316,8 @@ async def get_violations_log(month: Optional[str] = None, date: Optional[str] = 
     if sc is not None:
         emps = [e for e in emps if e["id"] in sc]
     mv = await month_violations(month)
+    tmap = sheet.type_map(params)
+    outs = await month_output(month)
     day = {x["employee_id"]: x for x in await db.violation_logs.find({"date": date}, {"_id": 0}).to_list(2000)} if date else {}
     used = {c for v in mv.values() for c, n in v["counts"].items() if n}
     shown = [t for t in vtypes if t["active"] or t["code"] in used]
@@ -1289,6 +1326,12 @@ async def get_violations_log(month: Optional[str] = None, date: Optional[str] = 
              "day_counts": (day.get(e["id"]) or {}).get("counts", {}), "day_loss": (day.get(e["id"]) or {}).get("loss", 0),
              "day_note": (day.get(e["id"]) or {}).get("note", "")} for e in emps]
     res = sheet.violations_summary(rows, shown)
+    for r, e in zip(res["rows"], emps):          # الإنتاج اليومي لأنواع العمولة اليومية
+        t = tmap.get(e.get("perf_type", "pool"))
+        if t and t["kind"] == "rate" and t.get("daily"):
+            o = outs.get(e["id"], {})
+            r["output"] = {"label": t["base_label"] or "الإنتاج", "unit": t["unit"], "threshold": t["threshold"], "day_qty": o.get(date, 0) if date else 0,
+                           "month_qty": sum(o.values()), "month_excess": sheet.daily_excess(o.values(), t), "days": len(o)}
     # التفتيشات المسجَّلة في هذا الشهر (تاريخ بتاريخ)
     by_date: dict = {}
     names = {e["id"]: e["full_name"] for e in emps}

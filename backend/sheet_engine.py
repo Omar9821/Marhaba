@@ -56,6 +56,7 @@ def clean_commission_types(lst) -> list:
         out.append({"id": tid, "label": str(t.get("label") or tid).strip() or tid, "kind": kind,
                     "rate": max(0.0, _n(t.get("rate"))), "share": min(1.0, max(0.0, _n(t.get("share")))),
                     "threshold": max(0.0, _n(t.get("threshold"))), "rate2": max(0.0, _n(t.get("rate2"))), "tier_cap": max(0.0, _n(t.get("tier_cap"))),
+                    "daily": bool(t.get("daily")),
                     "base_label": str(t.get("base_label") or "").strip(), "unit": str(t.get("unit") or "").strip()})
     if not any(t["kind"] == "pool" for t in out):
         out.append(dict(DEFAULT_COMMISSION_TYPES[3]))
@@ -64,11 +65,18 @@ def clean_commission_types(lst) -> list:
 
 def commission_amount(base: float, t: dict) -> float:
     """المنحة القصوى لأساس معيّن: على ما فوق العتبة فقط، بشريحة واحدة أو شريحتين."""
-    x = max(0.0, float(base) - _n(t.get("threshold")))
+    # نوع «يومي»: العتبة طُبّقت يوماً بيوم عند جمع الأساس، فلا تُخصم مرة ثانية على المجموع
+    x = max(0.0, float(base) - (0.0 if t.get("daily") else _n(t.get("threshold"))))
     cap, r2 = _n(t.get("tier_cap")), _n(t.get("rate2"))
     if cap > 0 and r2 > 0:
         return t["rate"] * min(x, cap) + r2 * max(0.0, x - cap)
     return t["rate"] * x
+
+
+def daily_excess(qtys, t: dict) -> float:
+    """مجموع ما يتجاوز العتبة اليومية: Σ max(0, إنتاج اليوم − العتبة)."""
+    th = _n(t.get("threshold"))
+    return float(sum(max(0.0, float(q) - th) for q in qtys))
 
 
 def type_map(p: dict) -> dict:

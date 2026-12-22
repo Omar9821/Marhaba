@@ -37,7 +37,7 @@ export type CompanyReport = {
 
 // ---- جدول الأداء والمردودية (نموذج Excel) ----
 export type PerfType = string; // معرّف نوع عمولة (قابل للتعديل من الإعدادات)
-export type CommissionType = { id: string; label: string; kind: "rate" | "pool"; rate: number; share: number; base_label: string; unit: string; threshold?: number; rate2?: number; tier_cap?: number };
+export type CommissionType = { id: string; label: string; kind: "rate" | "pool"; rate: number; share: number; base_label: string; unit: string; threshold?: number; rate2?: number; tier_cap?: number; daily?: boolean };
 export type ImpactGroup = "days" | "hygiene" | "respect" | "none";
 export const IMPACT_LABEL: Record<ImpactGroup, string> = { days: "التأخرات والغيابات", hygiene: "الهندام والنظافة", respect: "الاحترام", none: "لا يؤثر" };
 export type ViolationType = { code: string; label: string; impact: ImpactGroup; active: boolean };
@@ -63,6 +63,7 @@ export type Sheet = {
 export type ViolationRow = {
   employee_id: string; name: string; counts: Record<string, number>; total: number; loss: number; dates: string[];
   day_counts: Record<string, number>; day_loss: number; day_note: string;
+  output?: { label: string; unit: string; threshold: number; day_qty: number; month_qty: number; month_excess: number; days: number };
 };
 export type ViolationLog = {
   month: string; date: string | null; rows: ViolationRow[]; types: ViolationType[]; by_type: { code: string; label: string; count: number }[];

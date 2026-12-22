@@ -108,6 +108,13 @@ export default function ViolationsScreen() {
                         </Row>
                       </Row>
                     ))}
+                    {r.output ? (
+                      <View style={{ gap: S.xs, padding: S.sm, borderRadius: R.md, backgroundColor: colors.surfaceSecondary }}>
+                        <LossField key={date} label={`${r.output.label} في هذا اليوم (${r.output.unit}) — العتبة اليومية ${r.output.threshold}`} value={r.output.day_qty}
+                          onCommit={async (v) => { try { await mutate("PUT", "/output/entry", { employee_id: r.employee_id, date, qty: v }); await q.reload(); } catch (e: any) { toast(e?.message || "تعذر الحفظ", "error"); } }} />
+                        <T variant="caption">{`الشهر: ${r.output.month_qty} ${r.output.unit} في ${r.output.days} يوم · الفارق فوق العتبة: ${r.output.month_excess} ${r.output.unit}`}</T>
+                      </View>
+                    ) : null}
                     {canLoss ? <LossField label="مبلغ الخسارة في هذا التفتيش (دج) — يدخل في نتيجة الأداء" value={r.day_loss} onCommit={(v) => save(r, { loss: v })} /> : null}
                     <NoteField label="ملاحظات هذا التفتيش" value={r.day_note} onCommit={(v) => save(r, { note: v })} />
                     {r.dates.length ? <T variant="caption">تواريخ تفتيش هذا الموظف في الشهر: {r.dates.map((d) => d.slice(8)).join(" · ")}</T> : null}
