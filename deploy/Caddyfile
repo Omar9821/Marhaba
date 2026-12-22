@@ -5,6 +5,9 @@
 		reverse_proxy api:8000
 	}
 	handle {
+		# الصفحة وخدمة الإشعارات لا تُخزَّن مؤقتًا حتى تصل التحديثات لكل الأجهزة
+		@shell path / /index.html /sw.js /manifest.json
+		header @shell Cache-Control "no-cache"
 		root * /srv
 		try_files {path} /index.html
 		file_server

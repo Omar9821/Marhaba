@@ -1320,6 +1320,10 @@ async def put_violation_entry(data: ViolationEntryIn, user=Depends(staff_only)):
     hist = {"at": now, "by": user.get("name") or "", "by_role": user["role"], "counts": counts, "loss": loss, "note": data.note}
     await db.violation_logs.update_one(key, {"$set": doc, "$setOnInsert": {"id": new_id(), "created_at": now, "created_by": user.get("name") or "", "created_by_role": user["role"]},
                                              "$push": {"history": hist}}, upsert=True)
+    if counts:
+        names = {t["code"]: t["label"] for t in params["violation_types"]}
+        notify(await employee_user_ids([data.employee_id]), "تمت إضافة مخالفة إلى سجلك",
+               "، ".join(f"{names.get(c, c)} × {n}" for c, n in counts.items()), "/infractions")
     return {"ok": True, "counts": counts}
 
 
@@ -1561,6 +1565,23 @@ VAPID_PRIVATE = os.environ.get("VAPID_PRIVATE_KEY", "").strip()
 VAPID_SUBJECT = os.environ.get("VAPID_SUBJECT", "https://marhaba-app.onrender.com").strip()
 
 
+async def ensure_vapid():
+    """إن لم تُضبط مفاتيح VAPID في البيئة تُولَّد مرة واحدة وتُحفظ في قاعدة البوابة العامة، فتعمل الإشعارات دون إعداد يدوي."""
+    global VAPID_PUBLIC, VAPID_PRIVATE
+    if VAPID_PUBLIC and VAPID_PRIVATE:
+        return
+    doc = await hub_db.settings.find_one({"key": "vapid"}, {"_id": 0})
+    if not doc:
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        k = ec.generate_private_key(ec.SECP256R1())
+        b64 = lambda b: base64.urlsafe_b64encode(b).decode().rstrip("=")  # noqa: E731
+        doc = {"key": "vapid", "private": b64(k.private_numbers().private_value.to_bytes(32, "big")),
+               "public": b64(k.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)), "created_at": now_utc()}
+        await hub_db.settings.insert_one(dict(doc))
+    VAPID_PUBLIC, VAPID_PRIVATE = doc["public"], doc["private"]
+
+
 def _send_one(sub: dict, payload: str) -> Optional[int]:
     """يرسل إشعارًا واحدًا؛ يعيد رمز الحالة عند الفشل (404/410 = اشتراك منتهٍ)."""
     from pywebpush import WebPushException, webpush
@@ -1578,8 +1599,17 @@ def _send_one(sub: dict, payload: str) -> Optional[int]:
 async def _notify_task(user_ids: List[str], title: str, body: str, url: str) -> None:
     import json
     subs = await db.push_subs.find({"user_id": {"$in": list(user_ids)}}, {"_id": 0}).to_list(500)
-    payload = json.dumps({"title": title, "body": body[:140], "url": url}, ensure_ascii=False)
+    badges: dict = {}
+    for uid in {s_["user_id"] for s_ in subs}:   # عدّاد غير المقروء الذي يظهر على أيقونة التطبيق
+        try:
+            u = await db.users.find_one({"id": uid}, {"_id": 0})
+            sm = await _summary_for(u) if u else {}
+            badges[uid] = int(sm.get("total", 0)) + int(sm.get("announcements", 0))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("badge count failed: %s", exc)
+            badges[uid] = 1
     for sub in subs:
+        payload = json.dumps({"title": title, "body": body[:140], "url": url, "badge": max(1, badges.get(sub["user_id"], 1))}, ensure_ascii=False)
         code = await asyncio.to_thread(_send_one, sub, payload)
         if code in (404, 410):
             await db.push_subs.delete_one({"user_id": sub["user_id"], "endpoint": sub["endpoint"]})
@@ -1838,8 +1868,7 @@ async def list_requests(status: Optional[str] = None, kind: Optional[str] = None
     return [_req_summary(r, user) for r in items if await _can_see_request(r, user)]
 
 
-@api.get("/requests/summary")
-async def requests_summary(user=Depends(current_user)):
+async def _summary_for(user: dict) -> dict:
     if user["role"] == "owner":
         return {"requests": 0, "chat": 0, "announcements": 0, "total": 0}
     items = await db.requests.find({}, {"_id": 0}).to_list(2000)
@@ -1852,6 +1881,11 @@ async def requests_summary(user=Depends(current_user)):
     anns = await db.announcements.find({}, {"_id": 0, "audience": 1, "employee_ids": 1, "read_by": 1}).to_list(300)
     ann_n = sum(1 for a in anns if visible_to(a, user) and user["id"] not in (a.get("read_by") or []))
     return {"requests": reqs, "chat": chat_n, "announcements": ann_n, "total": reqs + chat_n}
+
+
+@api.get("/requests/summary")
+async def requests_summary(user=Depends(current_user)):
+    return await _summary_for(user)
 
 
 @api.get("/requests/{rid}")
@@ -2853,6 +2887,7 @@ async def bootstrap_hub() -> None:
 @app.on_event("startup")
 async def startup():
     await bootstrap_hub()
+    await ensure_vapid()
     for b in await hub_db.branches.find({}, {"_id": 0}).to_list(200):
         with use_branch(b["db_name"]):
             await ensure_indexes()

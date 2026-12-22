@@ -4,9 +4,13 @@ self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener("push", (event) => {
   let d = {};
   try { d = event.data ? event.data.json() : {}; } catch (e) { d = { title: "مسار الأداء", body: event.data ? event.data.text() : "" }; }
-  event.waitUntil(self.registration.showNotification(d.title || "مسار الأداء", {
-    body: d.body || "", icon: "/icon-192.png", badge: "/icon-192.png", dir: "rtl", lang: "ar", data: { url: d.url || "/" },
-  }));
+  event.waitUntil((async () => {
+    await self.registration.showNotification(d.title || "مسار الأداء", {
+      body: d.body || "", icon: "/icon-192.png", badge: "/icon-192.png", dir: "rtl", lang: "ar", data: { url: d.url || "/" },
+    });
+    // الرقم الصغير على أيقونة التطبيق (عدد غير المقروء) عند تثبيت الاختصار
+    try { if (d.badge && self.navigator && self.navigator.setAppBadge) await self.navigator.setAppBadge(d.badge); } catch (e) {}
+  })());
 });
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
@@ -18,4 +22,11 @@ self.addEventListener("notificationclick", (event) => {
     }
     await self.clients.openWindow(url);
   })());
+});
+
+// الصفحة الرئيسية تُجلب من الشبكة دائمًا حتى تصل التحديثات الجديدة لكل الأجهزة (لا نسخة قديمة مخزّنة).
+self.addEventListener("fetch", (event) => {
+  if (event.request.mode === "navigate") {
+    event.respondWith(fetch(event.request, { cache: "no-store" }).catch(() => fetch(event.request)));
+  }
 });

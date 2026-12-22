@@ -9,6 +9,7 @@ import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
 import { flushOutbox } from "@/src/api";
+import { UpdateBanner } from "@/src/components/update-banner";
 import { syncPush } from "@/src/push";
 import { AuthProvider, useAuth } from "@/src/auth";
 import { ErrorBoundary } from "@/src/components/error-boundary";
@@ -61,6 +62,7 @@ function Gate() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.surface }}>
       <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.surface } }} />
+      <UpdateBanner />
       {loading ? (
         <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.surface }]}>
           <Loading />

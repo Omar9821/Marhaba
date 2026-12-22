@@ -38,13 +38,23 @@ export function useApi<T = any>(path: string | null) {
   return { data, setData, loading: loading && data === undefined, error, offline, refreshing, refresh: () => load(true), reload: load };
 }
 
+/** الرقم الصغير على أيقونة التطبيق المثبّت (Badging API)؛ الصفر يمسحه. */
+function setAppBadge(n: number) {
+  try {
+    const nav: any = typeof navigator !== "undefined" ? navigator : null;
+    if (!nav) return;
+    if (n > 0 && nav.setAppBadge) nav.setAppBadge(n);
+    else if (nav.clearAppBadge) nav.clearAppBadge();
+  } catch {}
+}
+
 /** عدّاد الرسائل والطلبات غير المقروءة (يُحدَّث كل 30 ثانية). */
 export function useInboxSummary(enabled: boolean) {
   const [s, setS] = useState<{ requests: number; chat: number; announcements: number; total: number }>({ requests: 0, chat: 0, announcements: 0, total: 0 });
   useEffect(() => {
     if (!enabled) return;
     let alive = true;
-    const tick = () => api.get("/requests/summary").then((r) => alive && setS(r)).catch(() => {});
+    const tick = () => api.get("/requests/summary").then((r) => { if (alive) setS(r); setAppBadge((r.total ?? 0) + (r.announcements ?? 0)); }).catch(() => {});
     tick();
     const t = setInterval(tick, 30000);
     return () => { alive = false; clearInterval(t); };

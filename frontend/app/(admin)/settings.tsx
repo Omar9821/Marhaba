@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useAuth } from "@/src/auth";
 import { ProfileCard } from "@/src/components/profile-card";
+import { PushCard } from "@/src/components/push-card";
 import { setPrivacy, usePrivacy } from "@/src/privacy";
 import { usesNativeTabs } from "@/src/navigation";
 import { useTheme } from "@/src/theme";
@@ -51,6 +52,7 @@ export default function SettingsCenter() {
           <SwitchRow testID="privacy-switch" label="إخفاء رقم أعمال الشركة على هذا الجهاز" hint="يستبدل الأرقام الحساسة بنقاط، ويمكن إظهارها بضغطة" value={hidden} onChange={setPrivacy} />
         </Card>
         </>) : null}
+        <PushCard />
         {!isAdmin ? <ProfileCard /> : null}
         <T variant="label" color="muted">الحساب</T>
         <Card style={{ gap: S.md }}>
