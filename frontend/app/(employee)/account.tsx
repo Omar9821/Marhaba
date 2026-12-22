@@ -1,9 +1,11 @@
 import { Image } from "expo-image";
 import { useState } from "react";
-import { ScrollView, View } from "react-native";
+import { KeyboardAwareScrollView as ScrollView } from "react-native-keyboard-controller";
+import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useAuth } from "@/src/auth";
+import { ProfileCard } from "@/src/components/profile-card";
 import { usesNativeTabs } from "@/src/navigation";
 import { useTheme } from "@/src/theme";
 import { Btn, Card, ConfirmSheet, Header, Icon, Row, S, T } from "@/src/ui";
@@ -25,6 +27,7 @@ export default function Account() {
           <T testID="account-name" variant="h2" style={{ textAlign: "center" }}>{user?.name}</T>
           <T variant="caption" style={{ textAlign: "center" }}>{user?.email}</T>
         </Card>
+        <ProfileCard />
         <Card style={{ gap: S.md }}>
           <Row style={{ gap: S.md }}>
             <Icon name="shield-checkmark-outline" size={24} color={colors.brand} />

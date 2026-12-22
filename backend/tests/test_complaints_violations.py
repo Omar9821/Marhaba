@@ -165,3 +165,38 @@ def test_employee_timeline_hides_loss_and_lists_types(c, H):
     assert sum(t["count"] for t in d["by_type"]) == d["count"]
     st = c.get(f"/api/employees/{c.get('/api/auth/me', headers=H['emp']).json()['employee_id']}/violations", headers=H["adm"]).json()
     assert "loss_total" in st
+
+
+def test_employee_changes_own_profile(c, H):
+    # لا تغيير بلا كلمة المرور الحالية
+    assert c.put("/api/me/profile", json={"new_password": "Newpass1"}, headers=H["emp"]).status_code == 400
+    assert c.put("/api/me/profile", json={"email": "x@company.dz", "current_password": "خطأ"}, headers=H["emp"]).status_code == 400
+    # الاسم وحده بلا كلمة مرور
+    r = c.put("/api/me/profile", json={"name": "اسم جديد"}, headers=H["emp"])
+    assert r.status_code == 200 and r.json()["name"] == "اسم جديد"
+    # البريد المستخدم عند غيره مرفوض
+    assert c.put("/api/me/profile", json={"email": "admin@company.dz", "current_password": "Employee@123"}, headers=H["emp"]).status_code == 400
+    assert c.put("/api/me/profile", json={"email": "owner@company.dz", "current_password": "Employee@123"}, headers=H["emp"]).status_code == 400
+    # تغيير البريد وكلمة المرور معًا
+    r = c.put("/api/me/profile", json={"email": "Emp.New@company.dz", "current_password": "Employee@123", "new_password": "Newpass1"}, headers=H["emp"])
+    assert r.status_code == 200 and r.json()["email"] == "emp.new@company.dz"
+    assert c.post("/api/auth/login", json={"email": "employee@company.dz", "password": "Employee@123"}).status_code == 401
+    assert c.post("/api/auth/login", json={"email": "emp.new@company.dz", "password": "Newpass1"}).status_code == 200
+    # المسيّر لا يستعمل هذه الواجهة
+    assert c.put("/api/me/profile", json={"name": "س س"}, headers=H["adm"]).status_code == 403
+    # إرجاع الحساب كما كان حتى لا تتأثر بقية الاختبارات
+    assert c.put("/api/me/profile", json={"email": "employee@company.dz", "name": "موظف", "current_password": "Newpass1", "new_password": "Employee@123"}, headers=H["emp"]).status_code == 200
+
+
+def test_new_employee_appears_for_chosen_inspector(c, H):
+    pos = c.get("/api/positions", headers=H["adm"]).json()[0]["id"]
+    sup = c.post("/api/employees", json={"full_name": "مراقب الفريق", "position_id": pos, "email": "team.lead@company.dz", "password": "Lead1234", "supervisor": True, "supervise_employees": []}, headers=H["adm"])
+    assert sup.status_code == 200, sup.text
+    hs = login(c, "team.lead@company.dz", "Lead1234")
+    r = c.post("/api/employees", json={"full_name": "موظف جديد للمراقب", "position_id": pos, "supervised_by": [sup.json()["id"]]}, headers=H["adm"])
+    assert r.status_code == 200
+    assert "موظف جديد للمراقب" in [e["full_name"] for e in c.get("/api/employees", headers=hs).json()]
+    eid = r.json()["id"]
+    body = {"full_name": "موظف جديد للمراقب", "position_id": pos, "supervised_by": []}
+    assert c.put(f"/api/employees/{eid}", json=body, headers=H["adm"]).status_code == 200
+    assert "موظف جديد للمراقب" not in [e["full_name"] for e in c.get("/api/employees", headers=hs).json()]

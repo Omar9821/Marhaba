@@ -21,6 +21,7 @@ export default function EmployeeForm() {
   const staff = useApi<Employee[]>("/employees");
   const [ready, setReady] = useState(!id);
   const [f, setF] = useState({ full_name: "", phone: "", email: "", password: "", position_id: "", hire_date: "", base_salary: "", status: "active" as "active" | "inactive", perf_type: "pool" as PerfType, post_weight: "", supervisor: false, supervise_employees: [] as string[], show_bonus_amount: false });
+  const [sups, setSups] = useState<string[]>([]);   // المراقبون الذين يراقبون هذا الموظف
   const pickPosition = (p: Position) => setF((s) => (id ? { ...s, position_id: p.id } : { ...s, position_id: p.id, perf_type: p.perf_type ?? s.perf_type, post_weight: p.post_weight == null ? s.post_weight : String(p.post_weight) }));
   const [saving, setSaving] = useState(false);
   const [confirmDel, setConfirmDel] = useState(false);
@@ -34,6 +35,10 @@ export default function EmployeeForm() {
       setReady(true);
     }).catch(() => setReady(true));
   }, [id]);
+  const supervisors = (staff.data ?? []).filter((e) => e.supervisor && e.id !== id && e.status === "active");
+  useEffect(() => {
+    if (id && staff.data) setSups(staff.data.filter((e) => e.supervisor && (e.supervise_employees ?? []).includes(id)).map((e) => e.id));
+  }, [id, staff.data]);
   useEffect(() => {
     if (!id && !f.position_id && positions.data?.length) { const p0 = positions.data[0]; setF((s) => ({ ...s, position_id: p0.id, perf_type: p0.perf_type ?? s.perf_type, post_weight: p0.post_weight == null ? s.post_weight : String(p0.post_weight) })); }
   }, [positions.data, id, f.position_id]);
@@ -44,7 +49,7 @@ export default function EmployeeForm() {
     if (f.hire_date && !/^\d{4}-\d{2}-\d{2}$/.test(f.hire_date)) return toast("صيغة التاريخ: YYYY-MM-DD", "error");
     if (f.supervisor && !f.email.trim()) return toast("أدخل البريد الإلكتروني وكلمة المرور لمنح صلاحية المراقب", "error");
     setSaving(true);
-    const body = { ...f, full_name: f.full_name.trim(), email: f.email.trim() || null, password: f.password || null, base_salary: parseFloat(f.base_salary.replace(",", ".")) || 0, post_weight: f.post_weight.trim() !== "" ? parseFloat(f.post_weight.replace(",", ".")) || 0 : null };
+    const body = { ...f, supervised_by: staff.data ? sups : undefined, full_name: f.full_name.trim(), email: f.email.trim() || null, password: f.password || null, base_salary: parseFloat(f.base_salary.replace(",", ".")) || 0, post_weight: f.post_weight.trim() !== "" ? parseFloat(f.post_weight.replace(",", ".")) || 0 : null };
     try {
       if (id) await api.put(`/employees/${id}`, body);
       else await api.post("/employees", body);
@@ -115,6 +120,20 @@ export default function EmployeeForm() {
             <Card style={{ gap: S.md }}>
               <T variant="h3">ظهور مبلغ المنحة</T>
               <SwitchRow testID="employee-show-amount-switch" label="إظهار مبلغ المنحة بالدينار لهذا الموظف" hint="مغلق افتراضيًا: يرى الموظف في بوابته النسب والمؤشرات فقط. فعّله ليظهر له المبلغ أيضًا." value={f.show_bonus_amount} onChange={(v) => set("show_bonus_amount")(v)} />
+            </Card>
+            <Card style={{ gap: S.md }} testID="employee-supervisors-card">
+              <T variant="h3">من يراقبه؟</T>
+              {supervisors.length ? (
+                <>
+                  <Row style={{ flexWrap: "wrap", gap: S.sm }}>
+                    {supervisors.map((m, i) => {
+                      const on = sups.includes(m.id);
+                      return <Chip key={m.id} testID={`supervised-by-${i}`} label={m.full_name} selected={on} onPress={() => setSups((x) => (on ? x.filter((y) => y !== m.id) : [...x, m.id]))} />;
+                    })}
+                  </Row>
+                  <T variant="caption">يظهر الموظف في لوحة المراقب الذي تختاره فقط ويسجّل عليه المخالفات. بدون اختيار لا يراه أي مراقب.</T>
+                </>
+              ) : <T variant="caption">لا يوجد مراقب بعد. امنح موظفًا صلاحية «يراقب فريقه» ثم اختره هنا.</T>}
             </Card>
             <Card style={{ gap: S.md }}>
               <T variant="h3">صلاحية المراقب</T>

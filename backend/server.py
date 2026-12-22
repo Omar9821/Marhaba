@@ -204,6 +204,7 @@ class EmployeeIn(BaseModel):
     supervisor: bool = False                      # صلاحية «مراقب» يمنحها المسير لمسؤول فريق
     supervise_employees: Optional[List[str]] = None  # العمال التابعون له (يحدّدهم المسير بالاسم)
     show_bonus_amount: Optional[bool] = None         # إظهار مبلغ المنحة بالدينار للموظف نفسه (الافتراضي: النسب فقط)
+    supervised_by: Optional[List[str]] = None        # المراقبون (معرّفات موظفيهم) الذين يراقبون هذا الموظف؛ None = بلا تغيير
 
 
 class InfractionTypeIn(BaseModel):
@@ -503,6 +504,68 @@ async def me(user=Depends(current_user)):
     return await user_payload(user)
 
 
+class ProfileIn(BaseModel):
+    name: Optional[str] = None
+    email: Optional[str] = None
+    current_password: Optional[str] = None
+    new_password: Optional[str] = None
+
+
+async def email_taken_elsewhere(email: str, user_id: str) -> bool:
+    """البريد يحدّد الفرع عند الدخول: يجب ألا يتكرر بين المسؤولين العامين وكل الفروع."""
+    if await hub_db.owners.find_one({"email": email}, {"_id": 1}):
+        return True
+    for b in await hub_db.branches.find({}, {"_id": 0}).to_list(200):
+        with use_branch(b["db_name"]):
+            if await db.users.find_one({"email": email, "id": {"$ne": user_id}}, {"_id": 1}):
+                return True
+    return False
+
+
+@api.put("/me/profile")
+async def update_my_profile(data: ProfileIn, user=Depends(current_user)):
+    """الموظف/المراقب يغيّر اسمه وبريد (اسم) دخوله وكلمة مروره. تغيير البريد أو كلمة المرور يتطلب كلمة المرور الحالية."""
+    if user["role"] not in ("employee", "inspector") or user.get("is_owner"):
+        raise HTTPException(403, "حسابات المسيّر تُدار من الإعدادات")
+    row = await db.users.find_one({"id": user["id"]}, {"_id": 0})
+    upd: dict = {}
+    if data.name is not None and data.name.strip() != (row.get("name") or ""):
+        if len(data.name.strip()) < 2:
+            raise HTTPException(400, "الاسم قصير جدًا")
+        upd["name"] = data.name.strip()
+    new_email = data.email.strip().lower() if data.email is not None else None
+    email_changes = new_email is not None and new_email != row["email"]
+    pw_changes = bool(data.new_password)
+    if email_changes or pw_changes:
+        cur = data.current_password or ""
+        if not (row.get("password_hash") and bcrypt.checkpw(cur.encode(), row["password_hash"].encode())):
+            raise HTTPException(400, "كلمة المرور الحالية غير صحيحة")
+    if email_changes:
+        if len(new_email) < 3 or " " in new_email:
+            raise HTTPException(400, "بريد أو اسم الدخول غير صالح")
+        if await email_taken_elsewhere(new_email, user["id"]):
+            raise HTTPException(400, "هذا البريد/الاسم مستخدم من حساب آخر")
+        upd["email"] = new_email
+    if pw_changes:
+        if len(data.new_password) < 6:
+            raise HTTPException(400, "كلمة المرور الجديدة قصيرة (6 أحرف على الأقل)")
+        if data.new_password == data.current_password:
+            raise HTTPException(400, "كلمة المرور الجديدة مطابقة للحالية")
+        upd["password_hash"] = hash_pw(data.new_password)
+    if not upd:
+        raise HTTPException(400, "لا يوجد تغيير")
+    await db.users.update_one({"id": user["id"]}, {"$set": upd})
+    if user.get("employee_id"):
+        eu = {}
+        if "name" in upd:
+            eu["full_name"] = upd["name"]
+        if "email" in upd:
+            eu["email"] = upd["email"]
+        if eu:
+            await db.employees.update_one({"id": user["employee_id"]}, {"$set": eu})
+    return await user_payload({**row, **upd})
+
+
 @api.post("/auth/logout")
 async def logout(request: Request):
     token = request.headers.get("Authorization", "")[7:]
@@ -653,6 +716,19 @@ async def in_scope(user: dict, emp_id: str) -> bool:
     return sc is None or emp_id in sc
 
 
+async def set_supervisors(eid: str, supervisor_ids: List[str]):
+    """يضيف الموظف إلى نطاق المراقبين المحدَّدين ويُخرجه من نطاق غيرهم (نطاق المراقب قائمة صريحة بالأسماء)."""
+    want = set(supervisor_ids or [])
+    for sup in await db.employees.find({"supervisor": True}, {"_id": 0, "id": 1, "supervise_employees": 1}).to_list(500):
+        if sup["id"] == eid:
+            continue
+        cur = list(sup.get("supervise_employees") or [])
+        new = list(dict.fromkeys(cur + [eid])) if sup["id"] in want else [x for x in cur if x != eid]
+        if new != cur:
+            await db.employees.update_one({"id": sup["id"]}, {"$set": {"supervise_employees": new}})
+            await db.users.update_many({"employee_id": sup["id"], "role": "inspector"}, {"$set": {"scope_employees": new}})
+
+
 @api.get("/employees")
 async def list_employees(include_inactive: bool = True, user=Depends(staff_only)):
     q = {} if include_inactive else {"status": "active"}
@@ -680,6 +756,8 @@ async def create_employee(data: EmployeeIn, _=Depends(admin_only)):
            "status": data.status, "perf_type": data.perf_type, "post_weight": data.post_weight, "created_at": now_utc(),
            "supervisor": data.supervisor, "supervise_employees": scope, "show_bonus_amount": bool(data.show_bonus_amount)}
     await db.employees.insert_one(dict(doc))
+    if data.supervised_by is not None:
+        await set_supervisors(eid, data.supervised_by)
     return employee_out(doc, await positions_map())
 
 
@@ -695,6 +773,8 @@ async def update_employee(eid: str, data: EmployeeIn, _=Depends(admin_only)):
     if data.show_bonus_amount is not None:
         upd["show_bonus_amount"] = data.show_bonus_amount
     await db.employees.update_one({"id": eid}, {"$set": upd})
+    if data.supervised_by is not None:
+        await set_supervisors(eid, data.supervised_by)
     return employee_out(await db.employees.find_one({"id": eid}, {"_id": 0}), await positions_map())
 
 
