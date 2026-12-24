@@ -145,11 +145,12 @@ def calc_row(p: dict, e: dict, pool_total_w: float, pool: float) -> dict:
     vio = e.get("vio_items")
     items, wsum = None, 0.0
     if vio is not None:
-        # النموذج المستقل: كل مخالفة بوزنها وحدّها؛ المتبقي من وزنها = max(0, 1 - العدد/الحد)
+        # النموذج المستقل: كل مخالفة بوزنها وحدّها؛ المتبقي من وزنها = 1 - العدد/الحد حتى الحد،
+        # وبعده تصير الدرجة سالبة وبضعف السرعة: -2×(العدد-الحد)/الحد (تواصل الخصم دون توقف)
         items, parts = [], []
         for it in vio:
             w, lim, n = _n(it.get("weight")), _n(it.get("limit")), _n(it.get("count"))
-            score = (1.0 if n == 0 else 0.0) if lim <= 0 else max(0.0, 1 - n / lim)
+            score = (1.0 if n == 0 else -2.0 * (n - 1)) if lim <= 0 else (1 - n / lim if n <= lim else -2.0 * (n - lim) / lim)
             items.append({**it, "earned": w * score, "score": score})
             parts.append((w * score, w))
         if g is not None:
@@ -164,7 +165,7 @@ def calc_row(p: dict, e: dict, pool_total_w: float, pool: float) -> dict:
         parts = [(c, p["w_hygiene"]), (ee, p["w_respect"]), (g, p["w_loss"]), (i, p["w_days"])]
     filled = [(v, w) for v, w in parts if v is not None]
     wsum = sum(w for _, w in filled)
-    q = None if not filled or wsum <= 0 else sum(v for v, _ in filled) / wsum
+    q = None if not filled or wsum <= 0 else min(1.0, max(0.0, sum(v for v, _ in filled) / wsum))
 
     rate = share = None
     if ctype:

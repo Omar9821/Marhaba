@@ -49,7 +49,7 @@ export default function MyPerformance() {
             <T variant="h2" style={{ paddingBottom: S.sm }}>تفاصيل الحساب</T>
             {(r.items ?? []).map((it) => (
               <LineItem key={it.code} label={it.label}
-                value={`${it.count} مخالفة · يبقى ${pct(it.score)} من وزنها (${num(it.weight * 100, 1)}%)`} tone={it.count ? "error" : "muted"} />
+                value={`${it.count} مخالفة · ${it.score < 0 ? `تجاوزت الحد: خصم ${pct(-it.score)} من وزنها` : `يبقى ${pct(it.score)} من وزنها`} (${num(it.weight * 100, 1)}%)`} tone={it.count ? "error" : "muted"} />
             ))}
             <LineItem label="الخسائر" value={r.losses === null ? "—" : `${money(r.losses)} (معامل ${r.g === null ? "—" : num(r.g, 3)})`} />
             <LineItem label="معدل الأداء" value={pct(r.q)} strong />

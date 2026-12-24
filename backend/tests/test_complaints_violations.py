@@ -253,6 +253,30 @@ def test_independent_violation_weights(c, H):
     assert row["wsum"] == pytest.approx(total)
 
 
+def test_violation_beyond_limit_keeps_deducting_doubled(c, H):
+    """بعد الحد تصير الدرجة سالبة وبضعف السرعة، والمعدل الكلي يقف عند 0% فقط."""
+    a = H["adm"]
+    p = c.get("/api/sheet/params", headers=a).json()
+    vt = [{**t, "weight": 0.1 if t["code"] == "cleanliness" else 0.02, "limit": 3} for t in p["violation_types"]]
+    assert c.put("/api/sheet/params", headers=a, json={**p, "violation_types": vt}).status_code == 200
+    eid = _emp_id(c, H)
+
+    def q_for(n, day):
+        c.put("/api/violations-log/entry", json={"employee_id": eid, "date": f"2099-05-{day:02d}", "counts": {"cleanliness": n}, "loss": 0}, headers=a).raise_for_status()
+        row = next(r for r in c.get("/api/sheet?month=2099-05", headers=a).json()["rows"] if r["id"] == eid)
+        return row
+
+    row = q_for(3, 2)
+    total = row["wsum"]
+    assert row["q"] == pytest.approx((total - 0.1) / total)                       # عند الحد: صفر من وزنها
+    row = q_for(6, 2)                                                               # 3 زائدة → -2 × وزنها
+    it = {x["code"]: x for x in row["items"]}
+    assert it["cleanliness"]["score"] == pytest.approx(-2.0)
+    assert row["q"] == pytest.approx((total - 0.1 - 0.2) / total)
+    assert q_for(5, 2)["q"] > q_for(6, 2)["q"] > q_for(7, 2)["q"]                   # يواصل النزول
+    assert q_for(500, 2)["q"] == 0.0                                                # لا ينزل تحت 0%
+
+
 def test_month_closure_flow(c, H):
     a, i = H["adm"], H["insp"]
     eid = _emp_id(c, H)

@@ -98,7 +98,7 @@ export default function SheetScreen() {
 
                 <Row style={{ flexWrap: "wrap", gap: S.sm }}>
                   {(r.items ?? []).map((it) => (
-                    <CalcCell key={it.code} label={`${it.label} (من السجل · وزن ${num(it.weight * 100, 1)}%)`} value={it.count ? `${it.count} مخالفة · يبقى ${pct(it.score)}` : "لا مخالفة ✔"} />
+                    <CalcCell key={it.code} label={`${it.label} (من السجل · وزن ${num(it.weight * 100, 1)}%)`} value={it.count ? `${it.count} مخالفة · ${it.score < 0 ? `تجاوزت الحد: خصم ${pct(-it.score)}` : `يبقى ${pct(it.score)}`}` : "لا مخالفة ✔"} />
                   ))}
                   <CalcCell label="الخسائر (من السجل)" value={money(r.losses ?? 0)} />
                 </Row>
