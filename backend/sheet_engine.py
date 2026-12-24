@@ -274,12 +274,12 @@ def derive_inputs(vmap: dict, counts: Optional[dict]) -> dict:
             "respect": "لا" if hits["respect"] else "نعم", "hits": hits}
 
 
-DEFAULT_TIER_LIMIT = 4.0   # عدد المخالفات التي تُسقط وزن المخالفة كاملًا إن لم يُحدَّد حدّها
+DEFAULT_TIER_LIMIT = 3.0   # عدد المخالفات التي تُسقط وزن المخالفة كاملًا إن لم يُحدَّد حدّها
 
 
 def effective_violation_types(vtypes: list, p: dict) -> list:
     """يملأ وزن كل مخالفة وحدّها: القيم المحدَّدة تُستعمل كما هي، وغير المحدَّدة تُشتق من إعدادات الأبواب القديمة
-    (وزن الباب يُقسَّم بالتساوي على مخالفاته المفعَّلة، وحدّه 4 مخالفات؛ وللأيام days_limit). «لا يؤثر» = وزن 0."""
+    (وزن الباب يُقسَّم بالتساوي على مخالفاته المفعَّلة، وحدّه 3 مخالفات). «لا يؤثر» = وزن 0."""
     gw = {"hygiene": p["w_hygiene"], "respect": p["w_respect"], "days": p["w_days"]}
     cnt = {g: sum(1 for t in vtypes if t.get("impact") == g and t.get("active", True)) or 1 for g in gw}
     out = []
@@ -290,7 +290,7 @@ def effective_violation_types(vtypes: list, p: dict) -> list:
             w = gw[g] / cnt[g] if g in gw else 0.0
         lim = t.get("limit")
         if lim is None:
-            lim = p["days_limit"] if g == "days" else DEFAULT_TIER_LIMIT
+            lim = DEFAULT_TIER_LIMIT
         out.append({**t, "weight": float(w), "limit": float(lim)})
     return out
 

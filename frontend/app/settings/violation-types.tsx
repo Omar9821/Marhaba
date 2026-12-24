@@ -23,7 +23,7 @@ export default function ViolationTypesScreen() {
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (q.data) setItems(q.data.violation_types.map((t) => ({ ...t, weight: String(Math.round((t.weight ?? 0) * 100 * 1e4) / 1e4), limit: String(t.limit ?? 4) })));
+    if (q.data) setItems(q.data.violation_types.map((t) => ({ ...t, weight: String(Math.round((t.weight ?? 0) * 100 * 1e4) / 1e4), limit: String(t.limit ?? 3) })));
   }, [q.data]);
   const upd = (i: number, patch: Partial<Item>) => setItems((s) => s.map((x, j) => (j === i ? { ...x, ...patch } : x)));
 
@@ -44,7 +44,7 @@ export default function ViolationTypesScreen() {
     }
     setSaving(true);
     try {
-      await api.put("/sheet/params", { ...q.data, violation_types: items.map((t) => ({ ...t, label: t.label.trim(), weight: (parseNum(t.weight) ?? 0) / 100, limit: parseNum(t.limit) ?? 4 })) });
+      await api.put("/sheet/params", { ...q.data, violation_types: items.map((t) => ({ ...t, label: t.label.trim(), weight: (parseNum(t.weight) ?? 0) / 100, limit: parseNum(t.limit) ?? 3 })) });
       toast("تم حفظ أنواع المخالفات");
       router.back();
     } catch (e: any) {
@@ -76,7 +76,7 @@ export default function ViolationTypesScreen() {
               </Card>
             ))}
             <Btn testID="vtype-add" title="إضافة مخالفة" variant="secondary" icon="add"
-              onPress={() => setItems((s) => [...s, { code: "v" + uid().slice(-8), label: "", impact: "none", active: true, weight: "2", limit: "4" }])} />
+              onPress={() => setItems((s) => [...s, { code: "v" + uid().slice(-8), label: "", impact: "none", active: true, weight: "2", limit: "3" }])} />
           </KeyboardAwareScrollView>
           <View style={{ padding: S.lg, paddingBottom: insets.bottom + S.md, backgroundColor: colors.surface, borderTopWidth: 1, borderTopColor: colors.border }}>
             <Btn testID="vtype-save" title="حفظ" onPress={save} loading={saving} />
