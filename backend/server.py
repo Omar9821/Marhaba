@@ -1016,6 +1016,8 @@ class ViolationTypeIn(BaseModel):
     label: str = Field(min_length=1, max_length=60)
     impact: Literal["days", "hygiene", "respect", "none"] = "none"
     active: bool = True
+    weight: Optional[float] = Field(default=None, ge=0)    # وزن المخالفة في نتيجة الأداء (نسبي)
+    limit: Optional[float] = Field(default=None, ge=0)     # عدد المخالفات الذي يُسقط وزنها كاملًا
 
 
 class SheetParamsIn(BaseModel):
@@ -1064,7 +1066,7 @@ async def sheet_params_doc() -> dict:
     d = await db.settings.find_one({"id": "sheet_params"}, {"_id": 0, "id": 0}) or {}
     p = sheet.merge_params(d)
     vtypes = sheet.merge_violation_types(d.get("violation_types"), d.get("violation_map"))
-    p["violation_types"] = vtypes
+    p["violation_types"] = sheet.effective_violation_types(vtypes, p)
     p["violation_map"] = sheet.impact_map(vtypes)
     return p
 
@@ -1155,6 +1157,7 @@ async def build_sheet(month: str, only_employee: Optional[str] = None) -> dict:
         rows_in.append({"id": e["id"], "name": e["full_name"], "perf_type": e.get("perf_type", "pool"),
                         "post_weight": e.get("post_weight"), "hygiene": auto["hygiene"], "respect": auto["respect"],
                         "losses": v["loss"], "days": auto["days"], "base": x.get("base"), "hits": auto["hits"],
+                        "vio_items": sheet.vio_items(params["violation_types"], v["counts"]),
                         "violations": sum(int(n) for n in v["counts"].values()), "inspections": len(v["dates"]),
                         "supervisor": bool(e.get("supervisor"))})
     res = sheet.calc_sheet(params, turnover, rows_in)
@@ -1289,8 +1292,7 @@ async def bonus_month_result(month: str) -> dict:
     sh = await build_sheet(month)
     sp = sh["params"]
     qmap = {r["id"]: r["q"] for r in sh["rows"]}
-    wmap = {"c": sp["w_hygiene"], "e": sp["w_respect"], "g": sp["w_loss"], "i": sp["w_days"]}
-    smap = {r["id"]: {"g": r["g"], "wsum": sum(w for k, w in wmap.items() if r[k] is not None)} for r in sh["rows"]}
+    smap = {r["id"]: {"g": r["g"], "wsum": r["wsum"]} for r in sh["rows"]}
     emps = await db.employees.find({"status": "active"}, {"_id": 0}).sort("created_at", 1).to_list(2000)
     staff = [{"id": e["id"], "name": e["full_name"], "role": e["bonus_role"], "weight": e.get("post_weight") or 1,
               "q": qmap.get(e["id"]), "s": smap.get(e["id"], {})} for e in emps if e.get("bonus_role") in bonus_v2.ROLES]
@@ -1377,6 +1379,13 @@ async def put_violation_entry(data: ViolationEntryIn, user=Depends(staff_only)):
 IMPACT_LABEL = {"days": "التأخرات والغيابات", "hygiene": "الهندام والنظافة", "respect": "الاحترام", "none": "لا يؤثر على المنحة"}
 
 
+def _vt_note(t: Optional[dict]) -> str:
+    if not t or not t.get("weight"):
+        return "لا يؤثر على المنحة"
+    lim = t.get("limit") or 0
+    return f"وزنها {t['weight'] * 100:g}% · تسقط عند {lim:g} مخالفات" if lim > 0 else f"وزنها {t['weight'] * 100:g}%"
+
+
 def _iso(v) -> Optional[str]:
     if not v:
         return None
@@ -1400,8 +1409,7 @@ async def violation_timeline(emp_id: str, month: str, show_amount: bool, show_lo
     base_e = {"perf_type": row.get("perf_type"), "post_weight": row.get("post_weight"), "base": row.get("base")}
 
     def calc(counts: dict, loss: float) -> dict:
-        a = sheet.derive_inputs(vmap, counts)
-        out = sheet.calc_row(res["params"], {**base_e, "hygiene": a["hygiene"], "respect": a["respect"], "losses": loss, "days": a["days"]}, res["pool_weights"], res["pool"])
+        out = sheet.calc_row(res["params"], {**base_e, "losses": loss, "vio_items": sheet.vio_items(params["violation_types"], counts)}, res["pool_weights"], res["pool"])
         return {"q": out["q"], "r": out["r"], "t": out["t"] if show_amount else None, "s": out["s"] if show_amount else None}
 
     logs = await db.violation_logs.find({"employee_id": emp_id, "month": month}, {"_id": 0}).sort([("date", 1), ("created_at", 1)]).to_list(500)
@@ -1419,7 +1427,7 @@ async def violation_timeline(emp_id: str, month: str, show_amount: bool, show_lo
         def d(k):
             return None if cur[k] is None or prev[k] is None else cur[k] - prev[k]
         items = [{"code": c, "label": (vtypes.get(c) or {}).get("label", c), "count": int(n), "impact": (vtypes.get(c) or {}).get("impact", "none"),
-                  "impact_label": IMPACT_LABEL.get((vtypes.get(c) or {}).get("impact", "none"), "")} for c, n in (x.get("counts") or {}).items() if int(n or 0) > 0]
+                  "impact_label": _vt_note(vtypes.get(c))} for c, n in (x.get("counts") or {}).items() if int(n or 0) > 0]
         added = x.get("created_at") or x.get("updated_at")
         entries.append({"id": x.get("id"), "date": x["date"], "added_at": _iso(added), "updated_at": _iso(x.get("updated_at")),
                         "added_by": x.get("created_by") or x.get("by") or "", "added_by_role": x.get("created_by_role") or x.get("by_role") or "",
@@ -1440,13 +1448,13 @@ async def violation_timeline(emp_id: str, month: str, show_amount: bool, show_lo
         added = [e["added_at"] for e in entries if any(i["code"] == t["code"] for i in e["items"]) and e["added_at"]]
         dates = [e["date"] for e in entries if any(i["code"] == t["code"] for i in e["items"])]
         solo = calc({t["code"]: n}, 0.0) if n else None
-        by_type.append({"code": t["code"], "label": t["label"], "impact": t.get("impact", "none"), "impact_label": IMPACT_LABEL.get(t.get("impact", "none"), ""),
+        by_type.append({"code": t["code"], "label": t["label"], "impact": t.get("impact", "none"), "impact_label": _vt_note(t),
                         "count": n, "last_date": max(dates) if dates else None, "last_added_at": max(added) if added else None,
                         "solo_r": solo["r"] if solo else None, "solo_r_delta": (solo["r"] - clean["r"]) if solo and solo["r"] is not None and clean["r"] is not None else None})
-    rules = [{"group": "hygiene", "label": IMPACT_LABEL["hygiene"], "text": f"أي مخالفة في هذا الباب تُسقط وزنه كاملًا ({p['w_hygiene'] * 100:g}% من النتيجة)"},
-             {"group": "respect", "label": IMPACT_LABEL["respect"], "text": f"أي مخالفة في هذا الباب تُسقط وزنه كاملًا ({p['w_respect'] * 100:g}% من النتيجة)"},
-             {"group": "days", "label": IMPACT_LABEL["days"], "text": f"كل مخالفة = يوم، والحد {p['days_limit']:g} أيام؛ يتناقص وزن الباب ({p['w_days'] * 100:g}%) بنسبة الأيام"},
-             ]
+    rules = [{"group": t["code"], "label": t["label"],
+              "text": f"وزنها {t['weight'] * 100:g}% — كل مخالفة تُنقص {100 / t['limit']:g}% من وزنها وتسقط كاملة عند {t['limit']:g} مخالفات" if t["limit"] > 0
+              else f"وزنها {t['weight'] * 100:g}% — أي مخالفة تُسقط وزنها كاملًا"}
+             for t in params["violation_types"] if t["weight"] > 0 and t.get("active", True)]
     if show_loss:
         rules.append({"group": "loss", "label": "الخسائر", "text": f"الحد {p['loss_limit']:,.0f} دج؛ يتناقص وزن الباب ({p['w_loss'] * 100:g}%) بنسبة الخسارة"})
     return {"month": month, "entries": entries, "count": sum(i["count"] for e in entries for i in e["items"]), "inspections": len(entries),
@@ -1500,7 +1508,8 @@ async def my_sheet(month: Optional[str] = None, user=Depends(current_user)):
         if not perms.get("view_base"):
             row["base"] = None
         if not perms.get("view_violations"):
-            row["hits"] = None
+            row["hits"], row["items"] = None, None
+    row.pop("vio_items", None)
     params = res["params"]
     params.pop("violation_types", None)
     return {"month": month, "row": row, "params": params, "perms": perms, "amount_hidden": amount_hidden}

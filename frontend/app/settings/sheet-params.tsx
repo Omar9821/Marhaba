@@ -75,6 +75,7 @@ export default function SheetParamsScreen() {
       {q.loading ? <Loading /> : (
         <>
           <KeyboardAwareScrollView bottomOffset={90} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: S.lg, gap: S.lg, paddingBottom: S.xl }}>
+            <T variant="caption">أوزان المخالفات وحدودها تُضبط الآن لكل مخالفة على حدة من «أنواع المخالفات». وزن الهندام والاحترام والتأخرات هنا قيم افتراضية تُوزَّع على المخالفات التي لم تُحدَّد أوزانها بعد. أما وزن الخسائر وحدّها فيبقيان هنا.</T>
             {GROUPS.map((g) => (
               <Card key={g.title} style={{ gap: S.md }}>
                 <T variant="h3">{g.title}</T>

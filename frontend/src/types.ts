@@ -40,7 +40,8 @@ export type PerfType = string; // معرّف نوع عمولة (قابل للت�
 export type CommissionType = { id: string; label: string; kind: "rate" | "pool"; rate: number; share: number; base_label: string; unit: string; threshold?: number; rate2?: number; tier_cap?: number; daily?: boolean };
 export type ImpactGroup = "days" | "hygiene" | "respect" | "none";
 export const IMPACT_LABEL: Record<ImpactGroup, string> = { days: "التأخرات والغيابات", hygiene: "الهندام والنظافة", respect: "الاحترام", none: "لا يؤثر" };
-export type ViolationType = { code: string; label: string; impact: ImpactGroup; active: boolean };
+export type ViolationType = { code: string; label: string; impact: ImpactGroup; active: boolean; weight?: number; limit?: number };
+export type VioItem = { code: string; label: string; weight: number; limit: number; count: number; earned: number; score: number };
 export type SheetParams = {
   pass_threshold: number; w_hygiene: number; w_respect: number; loss_limit: number; w_loss: number; days_limit: number; w_days: number;
   fund_ratio: number; pool_rate: number; pool_threshold: number;
@@ -53,6 +54,7 @@ export type SheetRow = {
   id: string; name: string; perf_type: PerfType; post_weight: number | null;
   hygiene: number | null; respect: "نعم" | "لا" | null; losses: number | null; days: number | null; base: number | null; violations: number; inspections?: number; supervisor?: boolean;
   hits?: { days: number; hygiene: number; respect: number } | null;
+  items?: VioItem[] | null; wsum?: number;
   c: number | null; e: number | null; g: number | null; i: number | null; q: number | null; r: number | null;
   s: number | null; t: number | null; u: number | null; status: string;
 };

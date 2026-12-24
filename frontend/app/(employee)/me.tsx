@@ -38,7 +38,10 @@ export default function MyPerformance() {
             <View style={{ padding: S.xl, gap: S.sm }}>
               <T variant="label" style={{ color: "#ffffff", opacity: 0.9 }}>{r.t === null ? "نتيجة الأداء" : "المنحة المستحقة"} — {typeLabel(q.data?.params.commission_types, r.perf_type)}</T>
               <T testID="final-bonus-value" variant="num" style={{ color: "#ffffff" }}>{r.t === null ? pct(r.q) : money(r.t)}</T>
-              {r.t === null ? null : <T variant="body" style={{ color: "#ffffff", opacity: 0.9 }}>نتيجة الأداء: {pct(r.q)}</T>}
+              <View style={{ flexDirection: "row-reverse", gap: S.lg, flexWrap: "wrap" }}>
+                <T testID="perf-rate" variant="body" style={{ color: "#ffffff", opacity: 0.95 }}>معدل الأداء: {pct(r.q)}</T>
+                {r.t === null ? null : <T testID="bonus-rate" variant="body" style={{ color: "#ffffff", opacity: 0.95 }}>معدل المنحة: {pct(r.r)}</T>}
+              </View>
               <ProgressBar value={r.q ?? 0} onDark />
               <View style={{ alignSelf: "flex-end", backgroundColor: "rgba(255,255,255,0.16)", borderRadius: 999, paddingHorizontal: S.md, paddingVertical: 4 }}>
                 <T variant="caption" style={{ color: "#ffffff" }}>{r.status === "✔" ? "✔ مستوفٍ للشروط" : r.status || "—"}</T>
@@ -47,11 +50,18 @@ export default function MyPerformance() {
           </BrandCard>
           <Card style={{ gap: 0 }}>
             <T variant="h2" style={{ paddingBottom: S.sm }}>تفاصيل الحساب</T>
-            <LineItem label="الهندام والنظافة" value={r.hygiene === null ? "—" : `${num(r.hygiene * 100, 1)}% (معامل ${r.c === null ? "—" : num(r.c, 3)})`} />
-            <LineItem label="الاحترام" value={r.respect ? `${r.respect} (معامل ${r.e === null ? "—" : num(r.e, 3)})` : "—"} />
+            {(r.items ?? []).map((it) => (
+              <LineItem key={it.code} label={it.label}
+                value={`${it.count} مخالفة · يبقى ${pct(it.score)} من وزنها (${num(it.weight * 100, 1)}%)`} tone={it.count ? "error" : "muted"} />
+            ))}
             <LineItem label="الخسائر" value={r.losses === null ? "—" : `${money(r.losses)} (معامل ${r.g === null ? "—" : num(r.g, 3)})`} />
-            <LineItem label="التأخرات والغيابات" value={r.days === null ? "—" : `${num(r.days)} يوم (معامل ${r.i === null ? "—" : num(r.i, 3)})`} />
-            <LineItem label="مضاعف الأداء" value={pct(r.r)} />
+            <LineItem label="معدل الأداء" value={pct(r.q)} strong />
+            <LineItem label="معدل المنحة" value={pct(r.r)} strong />
+            {r.base !== null && (typeOf(q.data?.params.commission_types, r.perf_type)?.share ?? 0) > 0 ? (
+              <T variant="caption" style={{ paddingVertical: S.sm }}>
+                {`جزء ${num((typeOf(q.data?.params.commission_types, r.perf_type)?.share ?? 0) * 100, 0)}% فقط من المنحة يتأثر بمعدل الأداء، لذلك يكون معدل المنحة أعلى منه.`}
+              </T>
+            ) : null}
             {r.base !== null ? <LineItem label={typeBaseLabel(typeOf(q.data?.params.commission_types, r.perf_type))} value={num(r.base)} /> : null}
             {r.t === null ? null : <LineItem label="المنحة القصوى" value={r.s === null ? "—" : money(r.s)} />}
             {r.t === null ? null : <LineItem label="المنحة المستحقة" value={money(r.t)} strong />}

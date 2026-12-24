@@ -139,18 +139,32 @@ def calc_row(p: dict, e: dict, pool_total_w: float, pool: float) -> dict:
     base = _num(e.get("base")) if ctype else None
     pw = _num(e.get("post_weight"))
 
-    c = None if hyg is None else (p["w_hygiene"] if hyg >= p["pass_threshold"] else 0.0)
-    ee = None if resp in (None, "") else (p["w_respect"] if resp == "نعم" else 0.0)
     g = None if loss is None else (
         (p["w_loss"] if loss == 0 else 0.0) if p["loss_limit"] == 0
         else p["w_loss"] * max(0.0, 1 - loss / p["loss_limit"]))
-    i = None if days is None else (
-        (p["w_days"] if days == 0 else 0.0) if p["days_limit"] == 0
-        else p["w_days"] * max(0.0, 1 - days / p["days_limit"]))
-
-    parts = [(c, p["w_hygiene"]), (ee, p["w_respect"]), (g, p["w_loss"]), (i, p["w_days"])]
+    vio = e.get("vio_items")
+    items, wsum = None, 0.0
+    if vio is not None:
+        # النموذج المستقل: كل مخالفة بوزنها وحدّها؛ المتبقي من وزنها = max(0, 1 - العدد/الحد)
+        items, parts = [], []
+        for it in vio:
+            w, lim, n = _n(it.get("weight")), _n(it.get("limit")), _n(it.get("count"))
+            score = (1.0 if n == 0 else 0.0) if lim <= 0 else max(0.0, 1 - n / lim)
+            items.append({**it, "earned": w * score, "score": score})
+            parts.append((w * score, w))
+        if g is not None:
+            parts.append((g, p["w_loss"]))
+        c = ee = i = None
+    else:
+        c = None if hyg is None else (p["w_hygiene"] if hyg >= p["pass_threshold"] else 0.0)
+        ee = None if resp in (None, "") else (p["w_respect"] if resp == "نعم" else 0.0)
+        i = None if days is None else (
+            (p["w_days"] if days == 0 else 0.0) if p["days_limit"] == 0
+            else p["w_days"] * max(0.0, 1 - days / p["days_limit"]))
+        parts = [(c, p["w_hygiene"]), (ee, p["w_respect"]), (g, p["w_loss"]), (i, p["w_days"])]
     filled = [(v, w) for v, w in parts if v is not None]
-    q = None if not filled else sum(v for v, _ in filled) / sum(w for _, w in filled)
+    wsum = sum(w for _, w in filled)
+    q = None if not filled or wsum <= 0 else sum(v for v, _ in filled) / wsum
 
     rate = share = None
     if ctype:
@@ -177,7 +191,7 @@ def calc_row(p: dict, e: dict, pool_total_w: float, pool: float) -> dict:
         status = "حدّد رقم الأعمال ونسبة المجمَّع"
     else:
         status = "✔"
-    return {"c": c, "e": ee, "g": g, "i": i, "q": q, "r": r, "s": s, "t": t, "u": u, "status": status}
+    return {"c": c, "e": ee, "g": g, "i": i, "q": q, "r": r, "s": s, "t": t, "u": u, "status": status, "items": items, "wsum": wsum}
 
 
 def calc_sheet(params: Optional[dict], turnover, employees: list) -> dict:
@@ -232,7 +246,9 @@ def clean_violation_types(lst) -> list:
         seen.add(code)
         out.append({"code": code, "label": str(t.get("label") or code).strip() or code,
                     "impact": t.get("impact") if t.get("impact") in IMPACT_GROUPS else "none",
-                    "active": t.get("active") is not False})
+                    "active": t.get("active") is not False,
+                    "weight": None if _num(t.get("weight")) is None else max(0.0, _num(t.get("weight"))),
+                    "limit": None if _num(t.get("limit")) is None else max(0.0, _num(t.get("limit")))})
     return out
 
 
@@ -256,6 +272,34 @@ def derive_inputs(vmap: dict, counts: Optional[dict]) -> dict:
             hits[g] += int(_n(n))
     return {"days": float(hits["days"]), "hygiene": 0.0 if hits["hygiene"] else 1.0,
             "respect": "لا" if hits["respect"] else "نعم", "hits": hits}
+
+
+DEFAULT_TIER_LIMIT = 4.0   # عدد المخالفات التي تُسقط وزن المخالفة كاملًا إن لم يُحدَّد حدّها
+
+
+def effective_violation_types(vtypes: list, p: dict) -> list:
+    """يملأ وزن كل مخالفة وحدّها: القيم المحدَّدة تُستعمل كما هي، وغير المحدَّدة تُشتق من إعدادات الأبواب القديمة
+    (وزن الباب يُقسَّم بالتساوي على مخالفاته المفعَّلة، وحدّه 4 مخالفات؛ وللأيام days_limit). «لا يؤثر» = وزن 0."""
+    gw = {"hygiene": p["w_hygiene"], "respect": p["w_respect"], "days": p["w_days"]}
+    cnt = {g: sum(1 for t in vtypes if t.get("impact") == g and t.get("active", True)) or 1 for g in gw}
+    out = []
+    for t in vtypes:
+        g = t.get("impact", "none")
+        w = t.get("weight")
+        if w is None:
+            w = gw[g] / cnt[g] if g in gw else 0.0
+        lim = t.get("limit")
+        if lim is None:
+            lim = p["days_limit"] if g == "days" else DEFAULT_TIER_LIMIT
+        out.append({**t, "weight": float(w), "limit": float(lim)})
+    return out
+
+
+def vio_items(vtypes_eff: list, counts: Optional[dict]) -> list:
+    """بنود المخالفات التي تدخل في الحساب: كل نوع مفعَّل (أو له عدّاد) بوزنه وحدّه وعدّه."""
+    counts = counts or {}
+    return [{"code": t["code"], "label": t["label"], "weight": t["weight"], "limit": t["limit"], "count": int(_n(counts.get(t["code"])))}
+            for t in vtypes_eff if t["weight"] > 0 and (t.get("active", True) or _n(counts.get(t["code"])) > 0)]
 
 
 ALERT_THRESHOLD = 3  # تنبيهات متوقعة (≥3 مخالفات)

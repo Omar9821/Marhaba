@@ -113,14 +113,14 @@ def test_violation_timeline(c, H):
     new, old = t["entries"][0], t["entries"][1]                       # الأحدث أولًا
     assert old["date"] == "2027-02-03" and old["added_by_label"] == "مسؤول / مراقب" and old["note"] == "تأخر 20 دقيقة"
     assert old["added_at"] and "T" in old["added_at"]                 # تاريخ ووقت الإضافة
-    assert old["items"][0]["label"] == "تأخر" and old["items"][0]["impact_label"] == "التأخرات والغيابات"
+    assert old["items"][0]["label"] == "تأخر" and "وزنها" in old["items"][0]["impact_label"]
     assert new["added_by_label"] == "المسيّر" and new["items"][0]["impact"] == "hygiene"
     # الأثر تراكمي: النتيجة تنزل بعد كل تفتيش والمعامل كذلك
     assert old["effect"]["q_before"] == 1.0 and old["effect"]["q_delta"] < 0
     assert new["effect"]["q_before"] == pytest.approx(old["effect"]["q_after"]) and new["effect"]["q_delta"] < 0
     assert t["now"]["q"] == pytest.approx(new["effect"]["q_after"]) and t["now"]["q"] < 1.0
     assert t["now"]["r"] is not None and t["now"]["r"] <= t["clean"]["r"]
-    assert {r["group"] for r in t["rules"]} == {"hygiene", "respect", "days"}
+    assert {"late", "cleanliness", "phone"} <= {r["group"] for r in t["rules"]}     # كل مخالفة بقاعدتها المستقلة
     # المبلغ مخفي عن العامل ما لم يُظهره المسيّر
     assert t["amount_visible"] is False and new["effect"]["t_after"] is None
 
@@ -235,3 +235,19 @@ def test_daily_output_drives_commission(c, H):
     assert o["month_qty"] == 34 and o["month_excess"] == 6 and o["day_qty"] == 14
     row = next(r for r in c.get("/api/sheet?month=2026-12", headers=a).json()["rows"] if r["id"] == emp["id"])
     assert row["base"] == 6 and row["s"] == 120          # 6 × 20 دج
+
+
+def test_independent_violation_weights(c, H):
+    """كل مخالفة بوزنها وحدّها: مخالفة نظافة واحدة لا تُسقط باب الهندام كله، وتزن حسب إعداد المخالفة."""
+    a = H["adm"]
+    p = c.get("/api/sheet/params", headers=a).json()
+    vt = [{**t, "weight": 0.1 if t["code"] == "cleanliness" else 0.02, "limit": 5 if t["code"] == "cleanliness" else 4} for t in p["violation_types"]]
+    assert c.put("/api/sheet/params", headers=a, json={**p, "violation_types": vt}).status_code == 200
+    eid = _emp_id(c, H)
+    assert c.put("/api/violations-log/entry", json={"employee_id": eid, "date": "2027-04-02", "counts": {"cleanliness": 1}, "loss": 0}, headers=a).status_code == 200
+    row = next(r for r in c.get("/api/sheet?month=2027-04", headers=a).json()["rows"] if r["id"] == eid)
+    it = {x["code"]: x for x in row["items"]}
+    assert it["cleanliness"]["earned"] == pytest.approx(0.1 * 0.8) and it["phone"]["score"] == 1.0
+    total = sum(x["weight"] for x in row["items"]) + 0.12            # + وزن الخسائر
+    assert row["q"] == pytest.approx((total - 0.02) / total)           # نقص 20% من وزن 0.1 فقط
+    assert row["wsum"] == pytest.approx(total)

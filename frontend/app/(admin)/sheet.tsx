@@ -95,9 +95,9 @@ export default function SheetScreen() {
                 </Row>
 
                 <Row style={{ flexWrap: "wrap", gap: S.sm }}>
-                  <CalcCell label="الهندام والنظافة (من السجل)" value={(r.hits?.hygiene ?? 0) > 0 ? `راسب · ${r.hits?.hygiene} مخالفة` : "ناجح ✔"} />
-                  <CalcCell label="الاحترام (من السجل)" value={(r.hits?.respect ?? 0) > 0 ? `لا · ${r.hits?.respect} مخالفة` : "نعم ✔"} />
-                  <CalcCell label="التأخرات والغيابات (من السجل)" value={`${num(r.days ?? 0)} يوم`} />
+                  {(r.items ?? []).map((it) => (
+                    <CalcCell key={it.code} label={`${it.label} (من السجل · وزن ${num(it.weight * 100, 1)}%)`} value={it.count ? `${it.count} مخالفة · يبقى ${pct(it.score)}` : "لا مخالفة ✔"} />
+                  ))}
                   <CalcCell label="الخسائر (من السجل)" value={money(r.losses ?? 0)} />
                 </Row>
 
@@ -115,14 +115,9 @@ export default function SheetScreen() {
                 )}
 
                 <Row style={{ flexWrap: "wrap", gap: S.sm }}>
-                  <CalcCell label="معامل النظافة" value={r.c === null ? "—" : num(r.c, 3)} />
-                  <CalcCell label="معامل الاحترام" value={r.e === null ? "—" : num(r.e, 3)} />
                   <CalcCell label="معامل الخسائر" value={r.g === null ? "—" : num(r.g, 3)} />
-                  <CalcCell label="معامل الأيام" value={r.i === null ? "—" : num(r.i, 3)} />
-                </Row>
-                <Row style={{ flexWrap: "wrap", gap: S.sm }}>
-                  <CalcCell label="نتيجة الأداء" value={pct(r.q)} strong />
-                  <CalcCell label="مضاعف الأداء" value={pct(r.r)} strong />
+                  <CalcCell label="معدل الأداء" value={pct(r.q)} strong />
+                  <CalcCell label="معدل المنحة" value={pct(r.r)} strong />
                 </Row>
                 {r.t !== null || r.s !== null ? (
                   <Row style={{ flexWrap: "wrap", gap: S.sm }}>
