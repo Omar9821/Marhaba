@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import re
 import uuid
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
@@ -105,6 +106,7 @@ INDEXES: dict[str, list[IndexModel]] = {
     "sheet_months": [IndexModel([("month", ASCENDING)], name="month", unique=True)],
     "sheet_entries": [IndexModel([("employee_id", ASCENDING), ("month", ASCENDING)], name="emp_month", unique=True)],
     "violation_entries": [IndexModel([("employee_id", ASCENDING), ("month", ASCENDING)], name="emp_month", unique=True)],
+    "month_closures": [IndexModel([("month", ASCENDING)], name="month", unique=True)],
     "daily_output": [IndexModel([("employee_id", ASCENDING), ("date", ASCENDING)], name="emp_date", unique=True)],
     "violation_logs": [IndexModel([("employee_id", ASCENDING), ("date", ASCENDING)], name="emp_date", unique=True),
                        IndexModel([("month", ASCENDING)], name="month")],
@@ -480,6 +482,8 @@ async def login(data: LoginIn):
 
 @api.post("/auth/session")
 async def google_session(data: SessionIn):
+    if os.environ.get("ALLOW_GOOGLE_LOGIN") != "1":
+        raise HTTPException(403, "الدخول عبر Google معطَّل؛ استعمل البريد وكلمة المرور")
     async with httpx.AsyncClient(timeout=15) as c:
         r = await c.get(EMERGENT_SESSION_URL, headers={"X-Session-ID": data.session_id})
     if r.status_code != 200:
@@ -1129,6 +1133,7 @@ async def put_output_entry(data: OutputEntryIn, user=Depends(staff_only)):
     await require(user, "edit_violations")
     if not await db.employees.find_one({"id": data.employee_id}, {"_id": 1}) or not await in_scope(user, data.employee_id):
         raise HTTPException(404, "الموظف غير موجود")
+    await month_guard(data.date[:7], user)
     key = {"employee_id": data.employee_id, "date": data.date}
     if not data.qty:
         await db.daily_output.delete_one(key)
@@ -1137,7 +1142,7 @@ async def put_output_entry(data: OutputEntryIn, user=Depends(staff_only)):
     return {"ok": True}
 
 
-async def build_sheet(month: str, only_employee: Optional[str] = None) -> dict:
+async def build_sheet_live(month: str, only_employee: Optional[str] = None) -> dict:
     params = await sheet_params_doc()
     m = await db.sheet_months.find_one({"month": month}, {"_id": 0})
     turnover = (m or {}).get("turnover")
@@ -1162,7 +1167,108 @@ async def build_sheet(month: str, only_employee: Optional[str] = None) -> dict:
                         "supervisor": bool(e.get("supervisor"))})
     res = sheet.calc_sheet(params, turnover, rows_in)
     res["month"], res["turnover"] = month, turnover
+    res["violation_types"] = params["violation_types"]
     return res
+
+
+# ------------------------------- إغلاق الأشهر ------------------------------
+# month_closures {month, status: closed|reopened, closed_at, closed_by, sheet: لقطة الحساب وقت الإغلاق, events:[{at,by,action}]}
+# يُغلق كل شهر منتهٍ تلقائيًا (لقطة ثابتة لنتائجه ومعاملاته)، ولا يفتحه ولا يعدّله إلا المسيّر.
+async def close_month(month: str, by: str = "تلقائي") -> dict:
+    res = await build_sheet_live(month)
+    now = now_utc()
+    old = await db.month_closures.find_one({"month": month}, {"_id": 0}) or {}
+    ev = (old.get("events") or []) + [{"at": now, "by": by, "action": "close"}]
+    doc = {"month": month, "status": "closed", "closed_at": now, "closed_by": by, "sheet": res, "events": ev}
+    await db.month_closures.update_one({"month": month}, {"$set": doc}, upsert=True)
+    return doc
+
+
+async def month_state(month: str) -> dict:
+    """يُغلق الشهر المنتهي تلقائيًا عند أول قراءة أو كتابة إن لم يُغلق بعد."""
+    if month >= current_month():
+        return {"status": "open"}
+    cl = await db.month_closures.find_one({"month": month}, {"_id": 0})
+    if not cl:
+        cl = await close_month(month)
+    return cl
+
+
+async def month_guard(month: str, user: dict) -> None:
+    st = await month_state(month)
+    if st.get("status") != "closed":
+        return
+    if user["role"] == "admin":
+        raise HTTPException(409, "هذا الشهر مغلق — افتحه للتعديل أولًا من زر «فتح الشهر»")
+    raise HTTPException(403, "هذا الشهر مغلق، ولا يعدّله إلا المسيّر")
+
+
+def _closed_info(cl: Optional[dict]) -> Optional[dict]:
+    if not cl or cl.get("status") not in ("closed", "reopened"):
+        return None
+    return {"status": cl["status"], "closed_at": _iso(cl.get("closed_at")), "reopened_by": cl.get("reopened_by"), "reopened_at": _iso(cl.get("reopened_at"))}
+
+
+async def build_sheet(month: str, only_employee: Optional[str] = None) -> dict:
+    cl = await month_state(month)
+    if cl.get("status") == "closed" and cl.get("sheet"):
+        res = dict(cl["sheet"])
+        if not only_employee or any(r["id"] == only_employee for r in res["rows"]):
+            res["closed"] = _closed_info(cl)
+            return res
+    res = await build_sheet_live(month, only_employee)
+    res["closed"] = _closed_info(cl)
+    return res
+
+
+async def close_past_months() -> None:
+    cur, months = current_month(), set()
+    for col in ("violation_logs", "sheet_months", "sheet_entries", "daily_output"):
+        months |= {m for m in await db[col].distinct("month") if isinstance(m, str) and len(m) == 7}
+    for m in sorted(months):
+        if m < cur and not await db.month_closures.find_one({"month": m}, {"_id": 1}):
+            await close_month(m)
+
+
+async def auto_close_loop() -> None:
+    while True:
+        try:
+            names = {MAIN_DB_NAME} | {b["db_name"] for b in await hub_db.branches.find({}, {"_id": 0}).to_list(500) if b.get("db_name")}
+            for name in names:
+                with use_branch(name):
+                    await close_past_months()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logging.exception("auto close months failed")
+        await asyncio.sleep(3600)
+
+
+@api.get("/months/{month}/status")
+async def month_status(month: str, user=Depends(current_user)):
+    if not re.match(MONTH_RE, month):
+        raise HTTPException(400, "شهر غير صالح")
+    cl = await month_state(month)
+    return {"month": month, "closed": cl.get("status") == "closed", **(_closed_info(cl) or {"status": "open"})}
+
+
+@api.post("/months/{month}/reopen")
+async def month_reopen(month: str, user=Depends(admin_only)):
+    cl = await month_state(month)
+    if cl.get("status") != "closed":
+        raise HTTPException(400, "الشهر غير مغلق")
+    now = now_utc()
+    await db.month_closures.update_one({"month": month}, {"$set": {"status": "reopened", "reopened_by": user.get("name") or "", "reopened_at": now},
+                                                          "$push": {"events": {"at": now, "by": user.get("name") or "", "action": "reopen"}}})
+    return {"month": month, "status": "reopened"}
+
+
+@api.post("/months/{month}/close")
+async def month_close(month: str, user=Depends(admin_only)):
+    if not re.match(MONTH_RE, month) or month >= current_month():
+        raise HTTPException(400, "لا يُغلق إلا شهر منتهٍ")
+    await close_month(month, user.get("name") or "المسيّر")
+    return {"month": month, "status": "closed"}
 
 
 def sheet_headline(res: dict) -> dict:
@@ -1212,6 +1318,7 @@ async def put_sheet_turnover(data: SheetTurnoverIn, user=Depends(staff_only)):
     await require(user, "edit_turnover")
     if await scope_of(user) is not None:
         raise HTTPException(403, "رقم أعمال الشركة للمسير فقط")
+    await month_guard(data.month, user)
     await db.sheet_months.update_one({"month": data.month}, {"$set": {"month": data.month, "turnover": data.turnover}}, upsert=True)
     return {"month": data.month, "turnover": data.turnover}
 
@@ -1222,6 +1329,7 @@ async def put_sheet_entry(data: SheetEntryIn, user=Depends(staff_only)):
     emp = await db.employees.find_one({"id": data.employee_id}, {"_id": 0, "perf_type": 1})
     if not emp or not await in_scope(user, data.employee_id):
         raise HTTPException(404, "الموظف غير موجود")
+    await month_guard(data.month, user)
     params = await sheet_params_doc()
     kind = sheet.type_map(params).get(emp.get("perf_type", "pool"), {}).get("kind", "pool")
     base = data.base if kind == "rate" else None  # العامل المجمَّع لا أساس عمولة له
@@ -1277,7 +1385,8 @@ async def put_bonus_roles(data: BonusRolesIn, _=Depends(admin_only)):
 
 
 @api.put("/bonus/inputs")
-async def put_bonus_inputs(data: BonusInputsIn, _=Depends(admin_only)):
+async def put_bonus_inputs(data: BonusInputsIn, user=Depends(admin_only)):
+    await month_guard(data.month, user)
     doc = data.model_dump()
     await db.bonus_inputs.update_one({"month": data.month}, {"$set": {**doc, "updated_at": now_utc()}}, upsert=True)
     return await bonus_month_result(data.month)
@@ -1344,7 +1453,7 @@ async def get_violations_log(month: Optional[str] = None, date: Optional[str] = 
         d["employees"] += 1
         d["violations"] += sum(int(n) for n in (x.get("counts") or {}).values())
         d["loss"] += float(x.get("loss") or 0)
-    res.update(month=month, date=date, types=[t for t in vtypes if t["active"]], alert_threshold=sheet.ALERT_THRESHOLD,
+    res.update(closed=_closed_info(await month_state(month)), month=month, date=date, types=[t for t in vtypes if t["active"]], alert_threshold=sheet.ALERT_THRESHOLD,
                inspections=list(by_date.values()), loss_total=sum(r["loss"] for r in rows))
     return res
 
@@ -1354,6 +1463,7 @@ async def put_violation_entry(data: ViolationEntryIn, user=Depends(staff_only)):
     await require(user, "edit_violations")
     if not await db.employees.find_one({"id": data.employee_id}, {"_id": 1}) or not await in_scope(user, data.employee_id):
         raise HTTPException(404, "الموظف غير موجود")
+    await month_guard(data.date[:7], user)
     params = await sheet_params_doc()
     codes = {t["code"] for t in params["violation_types"]}
     counts = {c: int(n) for c, n in data.counts.items() if c in codes and int(n or 0) > 0}
@@ -1404,12 +1514,12 @@ async def violation_timeline(emp_id: str, month: str, show_amount: bool, show_lo
     row = next((r for r in res["rows"] if r["id"] == emp_id), None)
     if not row:
         raise HTTPException(404, "الموظف غير موجود")
-    vtypes = {t["code"]: t for t in params["violation_types"]}
-    vmap = params["violation_map"]
+    vt_eff = res.get("violation_types") or params["violation_types"]    # أنواع الشهر وقت الإغلاق إن كان مغلقًا
+    vtypes = {t["code"]: t for t in vt_eff}
     base_e = {"perf_type": row.get("perf_type"), "post_weight": row.get("post_weight"), "base": row.get("base")}
 
     def calc(counts: dict, loss: float) -> dict:
-        out = sheet.calc_row(res["params"], {**base_e, "losses": loss, "vio_items": sheet.vio_items(params["violation_types"], counts)}, res["pool_weights"], res["pool"])
+        out = sheet.calc_row(res["params"], {**base_e, "losses": loss, "vio_items": sheet.vio_items(vt_eff, counts)}, res["pool_weights"], res["pool"])
         return {"q": out["q"], "r": out["r"], "t": out["t"] if show_amount else None, "s": out["s"] if show_amount else None}
 
     logs = await db.violation_logs.find({"employee_id": emp_id, "month": month}, {"_id": 0}).sort([("date", 1), ("created_at", 1)]).to_list(500)
@@ -1441,7 +1551,7 @@ async def violation_timeline(emp_id: str, month: str, show_amount: bool, show_lo
     p = res["params"]
     # ملخص الشهر لكل نوع مخالفة (حتى التي عدّادها صفر): العدد، أول/آخر إضافة، ومعامل المنحة لو سُجّلت هذه المخالفة وحدها
     by_type = []
-    for t in params["violation_types"]:
+    for t in vt_eff:
         if t.get("active") is False and not cum_counts.get(t["code"]):
             continue
         n = int(cum_counts.get(t["code"], 0))
@@ -1454,7 +1564,7 @@ async def violation_timeline(emp_id: str, month: str, show_amount: bool, show_lo
     rules = [{"group": t["code"], "label": t["label"],
               "text": f"وزنها {t['weight'] * 100:g}% — كل مخالفة تُنقص {100 / t['limit']:g}% من وزنها وتسقط كاملة عند {t['limit']:g} مخالفات" if t["limit"] > 0
               else f"وزنها {t['weight'] * 100:g}% — أي مخالفة تُسقط وزنها كاملًا"}
-             for t in params["violation_types"] if t["weight"] > 0 and t.get("active", True)]
+             for t in vt_eff if t["weight"] > 0 and t.get("active", True)]
     if show_loss:
         rules.append({"group": "loss", "label": "الخسائر", "text": f"الحد {p['loss_limit']:,.0f} دج؛ يتناقص وزن الباب ({p['w_loss'] * 100:g}%) بنسبة الخسارة"})
     return {"month": month, "entries": entries, "count": sum(i["count"] for e in entries for i in e["items"]), "inspections": len(entries),
@@ -2950,8 +3060,12 @@ async def startup():
             await migrate_branch()
     with use_branch(MAIN_DB_NAME):
         await seed()
+    app.state.close_task = asyncio.create_task(auto_close_loop())
 
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
+    t = getattr(app.state, "close_task", None)
+    if t:
+        t.cancel()
     client.close()

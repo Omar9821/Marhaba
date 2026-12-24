@@ -10,6 +10,7 @@ import { useApi } from "@/src/hooks";
 import { usesNativeTabs } from "@/src/navigation";
 import { useTheme } from "@/src/theme";
 import { ViolationLog, ViolationRow } from "@/src/types";
+import { MonthLock } from "@/src/components/month-lock";
 import { Card, Chip, EmptyState, ErrorView, Header, Icon, LineItem, Loading, Pill, R, Row, S, StatTile, SyncBadge, T, useToast } from "@/src/ui";
 
 export default function ViolationsScreen() {
@@ -60,6 +61,7 @@ export default function ViolationsScreen() {
             </View>
             <Pressable testID="vio-day-next" onPress={() => setDate(shiftDay(date, 1))} style={nav(colors)}><Icon name="chevron-back" size={20} color={colors.onSurface} /></Pressable>
           </Row>
+          <MonthLock month={month} onChange={q.reload} />
           <Row style={{ gap: S.sm, flexWrap: "wrap" }}>
             <Chip testID="vio-today" label="اليوم" selected={date === todayISO()} onPress={() => setDate(todayISO())} />
             {log.inspections.map((i) => (

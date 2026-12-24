@@ -39,7 +39,7 @@ def H(c):
 
 
 def test_leave_exit_flow(c, H):
-    r = c.post("/api/requests", json={"kind": "leave_exit", "to": "supervisor", "body": "موعد طبي", "fields": {"date": "2027-03-01", "from_time": "10:00", "to_time": "12:00"}}, headers=H["emp"])
+    r = c.post("/api/requests", json={"kind": "leave_exit", "to": "supervisor", "body": "موعد طبي", "fields": {"date": "2099-03-01", "from_time": "10:00", "to_time": "12:00"}}, headers=H["emp"])
     assert r.status_code == 200, r.text
     rid = r.json()["id"]
     assert r.json()["ref"].startswith("REQ-")
@@ -48,7 +48,7 @@ def test_leave_exit_flow(c, H):
         assert any(x["id"] == rid for x in c.get("/api/requests", headers=H[k]).json())
     assert c.get("/api/requests/summary", headers=H["insp"]).json()["requests"] >= 1
     d = c.get(f"/api/requests/{rid}", headers=H["insp"]).json()
-    assert d["fields"]["date"] == "2027-03-01" and d["can_decide"] and d["status"] == "new"
+    assert d["fields"]["date"] == "2099-03-01" and d["can_decide"] and d["status"] == "new"
     assert c.post(f"/api/requests/{rid}/decide", json={"decision": "approved", "note": "اذهب"}, headers=H["insp"]).status_code == 200
     d = c.get(f"/api/requests/{rid}", headers=H["emp"]).json()
     assert d["status"] == "approved" and d["thread"][-1]["type"] == "decision"
@@ -56,7 +56,7 @@ def test_leave_exit_flow(c, H):
     # لا سحب بعد القرار
     assert c.post(f"/api/requests/{rid}/withdraw", headers=H["emp"]).status_code == 400
     # الخروج بلا ساعة مرفوض
-    assert c.post("/api/requests", json={"kind": "leave_exit", "fields": {"date": "2027-03-01"}}, headers=H["emp"]).status_code == 400
+    assert c.post("/api/requests", json={"kind": "leave_exit", "fields": {"date": "2099-03-01"}}, headers=H["emp"]).status_code == 400
 
 
 def test_complaint_default_manager_only(c, H):
@@ -143,7 +143,7 @@ def test_push_notifications(c, H, monkeypatch):
     assert c.post("/api/push/subscribe", json={"endpoint": "https://push.example/x", "keys": {}}, headers=H["emp"]).status_code == 400
     # طلب موجّه لمسؤول الورشة: يصل المراقب والمسيّر ولا يصل العامل
     sent.clear()
-    r = c.post("/api/requests", json={"kind": "leave_exit", "to": "supervisor", "fields": {"date": "2027-03-02", "from_time": "09:00"}}, headers=H["emp"]).json()
+    r = c.post("/api/requests", json={"kind": "leave_exit", "to": "supervisor", "fields": {"date": "2099-03-02", "from_time": "09:00"}}, headers=H["emp"]).json()
     time.sleep(0.4)
     eps = {e for e, _ in sent}
     assert eps == {"https://push.example/insp", "https://push.example/adm"}
@@ -200,16 +200,16 @@ def test_team_supervisor_scope(c, H):
     sh = c.get("/api/sheet", headers=L).json()
     assert {r["id"] for r in sh["rows"]} == set(team) and sh["totals"] is None and sh["turnover"] is None
     # لا يسجّل على عامل خارج فريقه ولا على نفسه، ويسجّل على فريقه
-    day = {"date": "2027-03-02", "counts": {"late": 1}, "loss": 0, "note": ""}
+    day = {"date": "2099-03-02", "counts": {"late": 1}, "loss": 0, "note": ""}
     assert c.put("/api/violations-log/entry", json={"employee_id": wb_id, **day}, headers=L).status_code == 404
     assert c.put("/api/violations-log/entry", json={"employee_id": lid, **day}, headers=L).status_code == 404
     assert c.put("/api/violations-log/entry", json={"employee_id": team[0], **day}, headers=L).status_code == 200
-    assert c.put("/api/sheet/turnover", json={"month": "2027-03", "turnover": 1}, headers=L).status_code == 403
-    vl = c.get("/api/violations-log?month=2027-03", headers=L).json()
+    assert c.put("/api/sheet/turnover", json={"month": "2099-03", "turnover": 1}, headers=L).status_code == 403
+    vl = c.get("/api/violations-log?month=2099-03", headers=L).json()
     assert {r["employee_id"] for r in vl["rows"]} == set(team)
     # المسير يقيّم المراقب نفسه: تُسجَّل عليه مخالفة فيظهر ذلك في لوحته
-    assert c.put("/api/violations-log/entry", json={"employee_id": lid, "date": "2027-03-03", "counts": {"late": 2}, "loss": 0, "note": ""}, headers=H["adm"]).status_code == 200
-    mine = c.get("/api/me/sheet?month=2027-03", headers=L).json()["row"]
+    assert c.put("/api/violations-log/entry", json={"employee_id": lid, "date": "2099-03-03", "counts": {"late": 2}, "loss": 0, "note": ""}, headers=H["adm"]).status_code == 200
+    mine = c.get("/api/me/sheet?month=2099-03", headers=L).json()["row"]
     assert mine["id"] == lid and mine["violations"] == 2 and mine["supervisor"] is True
     hist = c.get("/api/me/history?months=3", headers=L).json()["months"]
     assert hist and hist[0]["month"] == __import__("datetime").date.today().strftime("%Y-%m")

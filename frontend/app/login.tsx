@@ -61,12 +61,6 @@ export default function Login() {
             </Row>
           ) : null}
           <Btn testID="login-submit-button" title="دخول" onPress={submit} loading={busy === "email"} />
-          <Row style={{ gap: S.md }}>
-            <View style={{ flex: 1, height: 1, backgroundColor: colors.divider }} />
-            <T variant="caption">أو</T>
-            <View style={{ flex: 1, height: 1, backgroundColor: colors.divider }} />
-          </Row>
-          <Btn testID="login-google-button" title="المتابعة باستخدام Google" variant="outline" icon="logo-google" onPress={google} loading={busy === "google"} />
           <Row style={{ gap: S.sm, justifyContent: "center" }}>
             <Icon name="lock-closed-outline" size={14} color={colors.muted} />
             <T variant="caption">بياناتك مشفرة ولا يطلع الموظف إلا على بياناته الشخصية</T>

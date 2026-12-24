@@ -11,6 +11,7 @@ import { usesNativeTabs } from "@/src/navigation";
 import { useTheme } from "@/src/theme";
 import { MASK, usePrivacy } from "@/src/privacy";
 import { Sheet, SheetRow, typeBaseLabel, typeLabel, typeOf } from "@/src/types";
+import { MonthLock } from "@/src/components/month-lock";
 import { Card, EmptyState, ErrorView, Header, LineItem, Loading, MonthSwitcher, Pill, R, Row, S, SyncBadge, T, useToast } from "@/src/ui";
 
 const pct = (v: number | null, d = 1) => (v === null || v === undefined ? "—" : `${num(v * 100, d)}%`);
@@ -54,6 +55,7 @@ export default function SheetScreen() {
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: S.lg, gap: S.md, paddingBottom: (usesNativeTabs ? insets.bottom : 0) + S.xl }}
           refreshControl={<RefreshControl refreshing={q.refreshing} onRefresh={q.refresh} tintColor={colors.brandPrimary} />}>
           <MonthSwitcher month={month} onChange={setMonth} />
+          <MonthLock month={month} onChange={q.reload} />
           {sh.turnover !== null || canEditTurnover ? (
             <Card style={{ gap: S.sm }}>
               {masked ? (
