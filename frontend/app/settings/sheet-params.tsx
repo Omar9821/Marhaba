@@ -14,16 +14,9 @@ import { Btn, Card, Field, Header, Loading, S, T, useToast } from "@/src/ui";
 type NumKey = Exclude<keyof SheetParams, "commission_types" | "violation_types">;
 type Def = { key: NumKey; label: string; unit: string; scale: number; hint?: string };
 const GROUPS: { title: string; defs: Def[] }[] = [
-  { title: "الهندام والنظافة والاحترام", defs: [
-    { key: "pass_threshold", label: "حدّ النجاح (نسبة التفتيش)", unit: "%", scale: 100, hint: "نجاح كامل إن بلغت النسبة الحد، وإلا صفر" },
-    { key: "w_hygiene", label: "وزن الهندام والنظافة", unit: "%", scale: 100 },
-    { key: "w_respect", label: "وزن الاحترام", unit: "%", scale: 100 },
-  ] },
-  { title: "الخسائر والتأخرات", defs: [
+  { title: "الخسائر", defs: [
     { key: "loss_limit", label: "حدّ الخسائر", unit: "دج", scale: 1, hint: "يتناقص المعامل خطياً حتى يبلغ الصفر عند هذا الحد" },
     { key: "w_loss", label: "وزن الخسائر", unit: "%", scale: 100 },
-    { key: "days_limit", label: "حدّ الأيام (تأخرات + غيابات)", unit: "أيام", scale: 1 },
-    { key: "w_days", label: "وزن التأخرات والغيابات", unit: "%", scale: 100 },
   ] },
   { title: "المجمَّع والصندوق الترفيهي", defs: [
     { key: "pool_threshold", label: "عتبة رقم أعمال الفرع للمجمَّع", unit: "دج", scale: 1, hint: "يُحسب المجمَّع على ما يتجاوز هذه العتبة فقط (0 = على كامل رقم الأعمال)" },
@@ -75,7 +68,7 @@ export default function SheetParamsScreen() {
       {q.loading ? <Loading /> : (
         <>
           <KeyboardAwareScrollView bottomOffset={90} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: S.lg, gap: S.lg, paddingBottom: S.xl }}>
-            <T variant="caption">أوزان المخالفات وحدودها تُضبط الآن لكل مخالفة على حدة من «أنواع المخالفات». وزن الهندام والاحترام والتأخرات هنا قيم افتراضية تُوزَّع على المخالفات التي لم تُحدَّد أوزانها بعد. أما وزن الخسائر وحدّها فيبقيان هنا.</T>
+            <T variant="caption">أوزان المخالفات وحدودها (الهندام والاحترام والتأخرات وغيرها) تُضبط لكل مخالفة على حدة من «أنواع المخالفات». هنا الخسائر والمجمَّع والصندوق فقط.</T>
             {GROUPS.map((g) => (
               <Card key={g.title} style={{ gap: S.md }}>
                 <T variant="h3">{g.title}</T>

@@ -80,13 +80,13 @@ function Summary({ v }: { v: MyViolations }) {
       </Row>
       <View style={{ gap: 4 }}>
         <Row style={{ justifyContent: "space-between" }}>
-          <T variant="caption">نتيجة الأداء الحالية</T>
+          <T variant="caption">معدل الأداء الحالي</T>
           <T variant="label">{pct(v.now.q)}{lostQ ? <T variant="caption" color="error">{`  (${dpct(lostQ)} بسبب المخالفات)`}</T> : null}</T>
         </Row>
         <ProgressBar value={v.now.q ?? 0} />
       </View>
       <Row style={{ justifyContent: "space-between" }}>
-        <T variant="caption">معامل المنحة</T>
+        <T variant="caption">معدل المنحة</T>
         <T variant="label">{pct(v.now.r)}{v.clean.r !== null && v.now.r !== null && v.now.r < v.clean.r ? <T variant="caption" color="error">{`  بدل ${pct(v.clean.r)}`}</T> : null}</T>
       </Row>
       {v.amount_visible && v.now.t !== null ? (
@@ -156,15 +156,15 @@ function Effect({ fx, amount }: { fx: ViolationEffect; amount: boolean }) {
     <View style={{ backgroundColor: colors.brandTertiary, borderRadius: R.md, padding: S.md, gap: 6 }} testID="violation-effect">
       <T variant="label" style={{ color: colors.brand }}>أثرها على منحتك</T>
       {none ? (
-        <T variant="caption">لا تغيّر نتيجتك وحدها (أثر هذا الباب محسوب سابقًا أو لا يؤثر).</T>
+        <T variant="caption">لا تغيّر معدل أدائك وحدها (أثرها محسوب سابقًا أو لا يؤثر).</T>
       ) : (
         <>
           <Row style={{ justifyContent: "space-between" }}>
-            <T variant="caption">نتيجة الأداء</T>
+            <T variant="caption">معدل الأداء</T>
             <T variant="label">{pct(fx.q_before)} ← {pct(fx.q_after)} <T variant="caption" color="error">{dpct(fx.q_delta)}</T></T>
           </Row>
           <Row style={{ justifyContent: "space-between" }}>
-            <T variant="caption">معامل المنحة</T>
+            <T variant="caption">معدل المنحة</T>
             <T variant="label">{pct(fx.r_before)} ← {pct(fx.r_after)} <T variant="caption" color="error">{dpct(fx.r_delta)}</T></T>
           </Row>
           {amount && fx.t_delta !== null ? (

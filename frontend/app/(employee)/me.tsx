@@ -36,16 +36,13 @@ export default function MyPerformance() {
           <MonthSwitcher month={month} onChange={setMonth} />
           <BrandCard testID="bonus-hero-card">
             <View style={{ padding: S.xl, gap: S.sm }}>
-              <T variant="label" style={{ color: "#ffffff", opacity: 0.9 }}>{r.t === null ? "نتيجة الأداء" : "المنحة المستحقة"} — {typeLabel(q.data?.params.commission_types, r.perf_type)}</T>
+              <T variant="label" style={{ color: "#ffffff", opacity: 0.9 }}>{r.t === null ? "معدل الأداء" : "المنحة المستحقة"} — {typeLabel(q.data?.params.commission_types, r.perf_type)}</T>
               <T testID="final-bonus-value" variant="num" style={{ color: "#ffffff" }}>{r.t === null ? pct(r.q) : money(r.t)}</T>
               <View style={{ flexDirection: "row-reverse", gap: S.lg, flexWrap: "wrap" }}>
                 <T testID="perf-rate" variant="body" style={{ color: "#ffffff", opacity: 0.95 }}>معدل الأداء: {pct(r.q)}</T>
                 {r.t === null ? null : <T testID="bonus-rate" variant="body" style={{ color: "#ffffff", opacity: 0.95 }}>معدل المنحة: {pct(r.r)}</T>}
               </View>
               <ProgressBar value={r.q ?? 0} onDark />
-              <View style={{ alignSelf: "flex-end", backgroundColor: "rgba(255,255,255,0.16)", borderRadius: 999, paddingHorizontal: S.md, paddingVertical: 4 }}>
-                <T variant="caption" style={{ color: "#ffffff" }}>{r.status === "✔" ? "✔ مستوفٍ للشروط" : r.status || "—"}</T>
-              </View>
             </View>
           </BrandCard>
           <Card style={{ gap: 0 }}>
