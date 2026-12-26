@@ -3571,6 +3571,69 @@ async def reminder_loop() -> None:
             logger.exception("reminders failed")
 
 
+# استيراد وثائق من قرص السيرفر (دون المرور بالإنترنت أو بمستودع الكود): مجلد docs-import داخل مجلد السجلات.
+#   manifest.json = {"dry_run": bool, "items": [{"file", "title", "branch_ids": [...], "position_names": [...]}]}
+#   النتيجة في report.json (فروع ومناصب وأعداد فقط، بلا أسماء عمال). يُنفَّذ البيان مرة واحدة ثم تُحذف ملفاته.
+def docs_import_dir() -> Optional[Path]:
+    custom = os.environ.get("DOCS_IMPORT_DIR")
+    if custom:
+        return Path(custom)
+    logs = ROOT_DIR.parent.parent / "logs"
+    return logs / "docs-import" if logs.is_dir() else None
+
+
+async def import_documents(folder: Path) -> Optional[dict]:
+    import json
+    man = folder / "manifest.json"
+    if not man.is_file():
+        return None
+    rep: dict = {"at": now_utc().isoformat(), "items": []}
+    try:
+        data = json.loads(man.read_text(encoding="utf-8-sig"))
+        rep["dry_run"] = bool(data.get("dry_run"))
+        items = data.get("items") or []
+        for it in items if not rep["dry_run"] else []:
+            row = {"title": it.get("title"), "branch_ids": it.get("branch_ids")}
+            try:
+                path = folder / Path(str(it["file"])).name          # داخل المجلد فقط
+                if not it.get("position_names"):
+                    raise HTTPException(400, "حدّد المناصب")
+                f = FileIn(name=path.name, data=base64.b64encode(path.read_bytes()).decode())
+                row["published"] = await hub_publish_document(HubDocumentIn(title=it["title"], branch_ids=it["branch_ids"], position_names=it["position_names"], file=f), {"name": "المسيّر العام"})
+                path.unlink()
+            except HTTPException as exc:
+                row["error"] = exc.detail
+            except Exception as exc:  # noqa: BLE001
+                row["error"] = f"{type(exc).__name__}: {exc}"
+            rep["items"].append(row)
+        rep["branches"] = []
+        for b in await hub_db.branches.find({"active": {"$ne": False}}, {"_id": 0}).sort("created_at", 1).to_list(200):
+            with use_branch(b["db_name"]):
+                pos = [{"name": p["name"], "employees": await db.employees.count_documents({"position_id": p["id"], "status": "active"})} for p in await db.positions.find({}, {"_id": 0}).to_list(500)]
+                docs = [{"title": d["title"], "version": d["version"], "positions": len(d["position_ids"])} for d in await db.documents.find({"active": True}, {"_id": 0}).to_list(300)]
+            rep["branches"].append({"id": b["id"], "name": b["name"], "activity": b.get("activity"), "positions": pos, "documents": docs})
+    except Exception as exc:  # noqa: BLE001
+        rep["error"] = f"{type(exc).__name__}: {exc}"
+    man.replace(folder / "manifest.done.json")
+    (folder / "report.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
+    return rep
+
+
+async def docs_import_loop() -> None:
+    folder = docs_import_dir()
+    if not folder:
+        return
+    while True:
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            await import_documents(folder)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            logger.exception("docs import failed")
+        await asyncio.sleep(30)
+
+
 class HubDocumentIn(BaseModel):
     title: str = Field(min_length=1, max_length=120)
     branch_ids: List[str] = Field(min_length=1)
@@ -3788,11 +3851,12 @@ async def startup():
         await seed()
     app.state.close_task = asyncio.create_task(auto_close_loop())
     app.state.remind_task = asyncio.create_task(reminder_loop())
+    app.state.import_task = asyncio.create_task(docs_import_loop())
 
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
-    for name in ("close_task", "remind_task"):
+    for name in ("close_task", "remind_task", "import_task"):
         t = getattr(app.state, name, None)
         if t:
             t.cancel()

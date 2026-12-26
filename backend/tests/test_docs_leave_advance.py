@@ -141,3 +141,20 @@ def test_followup_same_period_and_visibility(c, shop, mate, pushes):
     assert c.get("/api/followup", headers=shop["adm"]).status_code == 200
     assert c.put("/api/followup/settings", json={"min_perf": 1, "absences": 3, "lates": 9}, headers=shop["adm"]).json()["absences"] == 3
     assert shop["eid"] not in look(10)
+
+
+def test_import_from_server_folder(c, shop, mate, tmp_path):
+    import json
+    name = next(p["name"] for p in c.get("/api/positions", headers=shop["adm"]).json() if p["id"] == shop["pos"])
+    run = lambda **m: ((tmp_path / "manifest.json").write_text(json.dumps(m), encoding="utf-8"), in_branch(None, lambda: server.import_documents(tmp_path)))[1]  # noqa: E731
+    assert in_branch(None, lambda: server.import_documents(tmp_path)) is None
+    (tmp_path / "a.pdf").write_bytes(base64.b64decode(pdf(1)["data"]))
+    item = {"file": "../../a.pdf", "title": "بروتوكول مستورد", "branch_ids": [shop["bid"]], "position_names": [name]}
+    rep = run(dry_run=True, items=[item])
+    assert rep["items"] == [] and any(b["id"] == shop["bid"] and name in [p["name"] for p in b["positions"]] for b in rep["branches"])
+    assert all(set(p) == {"name", "employees"} for b in rep["branches"] for p in b["positions"]) and (tmp_path / "a.pdf").exists()
+    rep = run(items=[item, {**item, "title": "ب", "position_names": []}, {**item, "title": "ج", "file": "none.pdf"}])
+    assert rep["items"][0]["published"][0]["version"] == 1 and "error" in rep["items"][1] and "error" in rep["items"][2]
+    assert not (tmp_path / "a.pdf").exists() and not (tmp_path / "manifest.json").exists() and (tmp_path / "report.json").exists()
+    assert "بروتوكول مستورد" in [d["title"] for d in c.get("/api/me/documents", headers=shop["emp"]).json()]
+    assert "بروتوكول مستورد" not in [d["title"] for d in c.get("/api/me/documents", headers=mate["h"]).json()]
