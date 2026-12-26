@@ -89,21 +89,24 @@ export type WeekStat = { violations: number; violations_prev: number; losses: nu
 export type HubWeekly = { from: string; to: string; month: string; totals: WeekStat; branches: (WeekStat & { id: string; name: string; avg_q: number | null; top_violation: { label: string; count: number } | null })[] };
 
 // ---- الطلبات والمراسلة ----
-export type RequestKind = "complaint" | "leave_exit" | "absence_excuse" | "question" | "written_inquiry";
-export type RequestStatus = "new" | "answered" | "approved" | "rejected" | "issued" | "closed" | "withdrawn";
+export type MyDocument = { id: string; title: string; version: number; pages: number; updated_at: string; ack_at: string | null };
+export type StaffDocument = { id: string; title: string; version: number; pages: number; position_ids: string[]; positions: string[]; updated_at: string; people: { employee_id: string; name: string; position: string; at: string | null }[] };
+export type FileMeta = { id: string; name: string; type: string; size: number };
+export type RequestKind = "complaint" | "leave_exit" | "absence_excuse" | "leave" | "advance" | "question" | "written_inquiry";
+export type RequestStatus = "new" | "answered" | "approved" | "rejected" | "issued" | "received" | "closed" | "withdrawn";
 export type RequestSummary = {
   id: string; ref: string; kind: RequestKind; kind_label: string; to: "supervisor" | "manager" | "owner"; to_label: string; anonymous: boolean; subject: string; status: RequestStatus; status_label: string;
   employee_id?: string; employee_name: string; position_name: string; created_at: string; updated_at: string; due_at: string | null;
   created_by: string; overdue: boolean; late?: boolean; unread: boolean; replies: number; last_text: string;
 };
-export type RequestMsg = { id: string; by_id: string; by_name: string; by_role: string; text: string; at: string; type: "message" | "decision" };
+export type RequestMsg = { id: string; by_id: string; by_name: string; by_role: string; text: string; at: string; type: "message" | "decision"; files?: FileMeta[] };
 export type RequestDetail = RequestSummary & {
   fields: Record<string, any>; thread: RequestMsg[]; decision_kind: boolean;
-  can_decide: boolean; can_reply: boolean; can_withdraw: boolean; can_close: boolean; is_mine?: boolean; absences?: { date: string; count: number; closed: boolean }[];
+  can_decide: boolean; can_reply: boolean; can_withdraw: boolean; can_close: boolean; is_mine?: boolean; delivered?: { by: string; at: string }; received?: { by: string; at: string }; can_deliver?: boolean; can_receive?: boolean; overlaps?: { name: string; from_date: string; to_date: string }[]; absences?: { date: string; count: number; closed: boolean }[];
 };
 export type Contact = { user_id: string; name: string; role: string; role_label: string; position_name?: string };
 export type ChatItem = { id: string; user_id: string; name: string; role: string; role_label: string; last_text: string; last_at: string | null; mine: boolean; unread: number };
-export type ChatMsg = { id: string; mine: boolean; text: string; at: string };
+export type ChatMsg = { id: string; mine: boolean; text: string; at: string; files?: FileMeta[] };
 export type InboxSummary = { requests: number; chat: number; announcements: number; total: number };
 
 // ---- سجل مخالفات الموظف وأثرها على المنحة ----

@@ -3,8 +3,10 @@ import { useState } from "react";
 import { KeyboardAvoidingView, Platform, ScrollView, View } from "react-native";
 
 import { api } from "@/src/api";
+import { AttachField, FileChip, useAttachments } from "@/src/components/attachments";
 import { STATUS_TONE } from "@/src/components/inbox";
-import { dayLabel } from "@/src/format";
+import { parseNum } from "@/src/components/sheet-ui";
+import { dayLabel, money, stamp } from "@/src/format";
 import { useApi } from "@/src/hooks";
 import { useTheme } from "@/src/theme";
 import { RequestDetail } from "@/src/types";
@@ -19,6 +21,13 @@ function FieldsView({ r }: { r: RequestDetail }) {
   const rows: [string, string][] = [];
   if (r.kind === "leave_exit") rows.push(["التاريخ", f.date], ["من", f.from_time], ["إلى", f.to_time || "—"]);
   if (r.kind === "absence_excuse") rows.push(["من تاريخ", f.from_date], ["إلى تاريخ", f.to_date], ["وثيقة مثبتة", f.has_document ? "نعم" : "لا"]);
+  if (r.kind === "leave") rows.push(["نوع العطلة", f.leave_label], ["من", f.from_date], ["إلى", f.to_date], ["عدد الأيام", String(f.days)]);
+  if (r.kind === "advance") {
+    rows.push(["المبلغ المطلوب", money(f.amount)]);
+    if (f.approved_amount) rows.push(["المبلغ الموافَق عليه", money(f.approved_amount)]);
+    if (r.delivered) rows.push(["سلّمه المسيّر", stamp(r.delivered.at)]);
+    if (r.received) rows.push(["أكّد العامل الاستلام", stamp(r.received.at)]);
+  }
   if (r.kind === "written_inquiry" && r.due_at) rows.push(["آخر أجل للرد", when(r.due_at)]);
   return (
     <>
@@ -35,6 +44,8 @@ export default function RequestScreen() {
   const q = useApi<RequestDetail>(`/requests/${id}`);
   const [text, setText] = useState("");
   const [note, setNote] = useState("");
+  const [okAmount, setOkAmount] = useState("");
+  const att = useAttachments();
   const [busy, setBusy] = useState(false);
   const r = q.data;
   const [skip, setSkip] = useState<string[]>([]);   // أيام استثناها المسيّر من الإلغاء
@@ -46,7 +57,7 @@ export default function RequestScreen() {
     setBusy(true);
     try { await fn(); toast(ok); setText(""); setNote(""); await q.reload(); } catch (e: any) { toast(e?.message || "تعذر التنفيذ", "error"); } finally { setBusy(false); }
   };
-  const decide = (decision: string, ok: string) => act(() => api.post(`/requests/${id}/decide`, { decision, note }), ok);
+  const decide = (decision: string, ok: string) => act(() => api.post(`/requests/${id}/decide`, { decision, note, ...(decision === "approved" && r?.kind === "advance" && parseNum(okAmount) ? { amount: parseNum(okAmount) } : {}) }), ok);
 
   return (
     <KeyboardAvoidingView style={{ flex: 1, backgroundColor: colors.surfaceSecondary }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
@@ -77,7 +88,8 @@ export default function RequestScreen() {
                 <View key={m.id} testID={`thread-${m.id}`} style={{ alignSelf: m.type === "decision" ? "stretch" : staff ? "flex-start" : "flex-end", maxWidth: m.type === "decision" ? "100%" : "88%" }}>
                   <Card style={{ gap: S.xs, padding: S.md, backgroundColor: m.type === "decision" ? colors.warningSoft : staff ? colors.surface : colors.brandTertiary }}>
                     <T variant="caption">{m.by_name} · {when(m.at)}</T>
-                    <T>{m.text}</T>
+                    {m.text ? <T>{m.text}</T> : null}
+                    {(m.files ?? []).map((f) => <FileChip key={f.id} path={`/requests/${id}/files/${f.id}`} f={f} />)}
                   </Card>
                 </View>
               );
@@ -86,13 +98,16 @@ export default function RequestScreen() {
             {r.can_reply ? (
               <Card style={{ gap: S.sm }}>
                 <Field testID="reply-text" label={r.kind === "written_inquiry" && !r.can_decide ? "ردّك الكتابي" : "إضافة ردّ"} value={text} onChangeText={setText} multiline style={{ minHeight: 80, textAlignVertical: "top", paddingTop: S.sm }} />
-                <Btn testID="reply-send" title="إرسال الرد" icon="send-outline" loading={busy} onPress={() => (text.trim() ? act(() => api.post(`/requests/${id}/reply`, { text }), "تم إرسال الرد") : toast("اكتب الرد أولاً", "error"))} />
+                <AttachField testID="reply-attach" att={att} />
+                <Btn testID="reply-send" title="إرسال الرد" icon="send-outline" loading={busy} onPress={() => (text.trim() || att.files.length ? act(async () => { await api.post(`/requests/${id}/reply`, { text, files: att.payload }); att.clear(); }, "تم إرسال الرد") : toast("اكتب الرد أو أرفق ملفًا", "error"))} />
               </Card>
             ) : null}
 
             {r.can_decide || r.can_close ? (
               <Card style={{ gap: S.sm }}>
                 <T variant="label">قرار الإدارة</T>
+                {(r.overlaps ?? []).map((o, i) => <T key={i} testID="leave-overlap" variant="caption" color="warning">تنبيه: {o.name} من المنصب نفسه في عطلة من {o.from_date} إلى {o.to_date}</T>)}
+                {r.kind === "advance" && r.can_decide && r.status !== "approved" ? <Field testID="decide-amount" label="المبلغ الموافَق عليه (دج)" value={okAmount} onChangeText={setOkAmount} keyboardType="decimal-pad" placeholder={String(r.fields.amount)} hint="اتركه فارغًا للموافقة على المبلغ المطلوب كاملًا" /> : null}
                 <Field testID="decide-note" label="ملاحظة (اختياري)" value={note} onChangeText={setNote} />
                 {r.can_decide && r.status !== "approved" ? (
                   <Row style={{ gap: S.sm }}>
@@ -103,9 +118,16 @@ export default function RequestScreen() {
                 {r.can_close ? <Btn testID="decide-close" variant="outline" title="إغلاق الطلب" loading={busy} onPress={() => decide("closed", "أُغلق الطلب")} /> : null}
               </Card>
             ) : null}
+            {r.can_deliver ? <Btn testID="advance-deliver" title="سلّمت التسبيق للعامل" icon="cash-outline" loading={busy} onPress={() => act(() => api.post(`/requests/${id}/advance-delivered`), "سُجِّل التسليم، وينتظر تأكيد العامل")} /> : null}
+            {r.can_receive ? (
+              <Card style={{ gap: S.sm }}>
+                <T variant="caption">اضغط فقط بعد استلام المبلغ فعلًا. يُسجَّل اسمك والتاريخ والساعة.</T>
+                <Btn testID="advance-receive" title="استلمت التسبيق" icon="checkmark-circle-outline" loading={busy} onPress={() => act(() => api.post(`/requests/${id}/advance-received`), "سُجِّل استلامك")} />
+              </Card>
+            ) : null}
             {absences.length ? (
               <Card style={{ gap: S.sm }} testID="absence-card">
-                <T variant="label">مخالفة غياب مسجَّلة رغم قبول التبرير</T>
+                <T variant="label">مخالفة غياب مسجَّلة رغم قبول الطلب</T>
                 <T variant="caption">اختر الأيام التي تُلغى فيها مخالفة الغياب. بقية مخالفات اليوم والخسائر لا تتغير، ويُعاد حساب الأداء.</T>
                 <Row style={{ gap: S.sm, flexWrap: "wrap" }}>
                   {openDays.map((a) => <Chip key={a.date} testID={`absence-${a.date}`} label={dayLabel(a.date)} selected={picked.includes(a.date)}

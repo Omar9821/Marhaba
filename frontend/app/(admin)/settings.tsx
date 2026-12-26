@@ -4,6 +4,7 @@ import { ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useAuth } from "@/src/auth";
+import { MyDocsCard } from "@/src/components/doc-cards";
 import { ProfileCard } from "@/src/components/profile-card";
 import { PushCard } from "@/src/components/push-card";
 import { setPrivacy, usePrivacy } from "@/src/privacy";
@@ -35,7 +36,8 @@ export default function SettingsCenter() {
         <T variant="label" color="muted">البيانات الأساسية</T>
         <Card style={{ paddingVertical: S.xs }}>
           <SettingsRow testID="settings-employees-row" icon="people-outline" title="إدارة الموظفين" subtitle="إضافة، تعديل، أرشفة وحذف، نوع العمولة والوزن" onPress={() => go("/settings/employees")} />
-          <SettingsRow testID="settings-positions-row" icon="briefcase-outline" title="المناصب" subtitle="إضافة المناصب وتعديلها، ونوع العمولة والوزن الافتراضي" onPress={() => go("/settings/positions")} last />
+          <SettingsRow testID="settings-positions-row" icon="briefcase-outline" title="المناصب" subtitle="إضافة المناصب وتعديلها، ونوع العمولة والوزن الافتراضي" onPress={() => go("/settings/positions")} />
+          <SettingsRow testID="settings-documents-row" icon="document-text-outline" title="وثائق العمال" subtitle="نشر البروتوكولات حسب المنصب ومعرفة من اطّلع عليها" onPress={() => go("/settings/documents")} last />
         </Card>
         <T variant="label" color="muted">قواعد الحساب</T>
         <Card style={{ paddingVertical: S.xs }}>
@@ -55,6 +57,7 @@ export default function SettingsCenter() {
         </Card>
         </>) : null}
         <PushCard />
+        {!isAdmin ? <MyDocsCard /> : null}
         {!isAdmin ? <ProfileCard /> : null}
         <T variant="label" color="muted">الحساب</T>
         <Card style={{ gap: S.md }}>

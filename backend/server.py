@@ -1,7 +1,10 @@
 import asyncio
+import base64
+import binascii
 import logging
 import os
 import re
+import threading
 import uuid
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
@@ -124,6 +127,10 @@ INDEXES: dict[str, list[IndexModel]] = {
     "chat_groups": [IndexModel([("id", ASCENDING)], name="id", unique=True), IndexModel([("members", ASCENDING)], name="members")],
     "group_messages": [IndexModel([("group_id", ASCENDING), ("at", ASCENDING)], name="group_at")],
     "group_files": [IndexModel([("id", ASCENDING)], name="id", unique=True)],
+    "documents": [IndexModel([("id", ASCENDING)], name="id", unique=True)],
+    "document_pages": [IndexModel([("document_id", ASCENDING), ("version", ASCENDING), ("n", ASCENDING)], name="doc_page", unique=True)],
+    "document_acks": [IndexModel([("document_id", ASCENDING), ("version", ASCENDING), ("employee_id", ASCENDING)], name="doc_ack", unique=True)],
+    "followup_alerts": [IndexModel([("employee_id", ASCENDING), ("month", ASCENDING), ("key", ASCENDING)], name="emp_month_key", unique=True)],
     "infractions": [IndexModel([("id", ASCENDING)], name="id", unique=True),
                     IndexModel([("employee_id", ASCENDING), ("date", DESCENDING)], name="emp_date"),
                     IndexModel([("date", DESCENDING)], name="date")],
@@ -1896,6 +1903,49 @@ async def push_unsubscribe(data: PushUnsubIn, user=Depends(current_user)):
     return {"ok": True}
 
 
+# ------------------------------- المرفقات ----------------------------------
+MAX_FILE_BYTES = 5 * 1024 * 1024
+MAX_FILES_PER_MSG = 5
+BLOCKED_EXT = {"exe", "bat", "cmd", "com", "scr", "msi", "js", "vbs", "ps1", "sh", "jar", "apk", "dll", "html", "htm", "svg"}
+
+
+class FileIn(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    type: str = Field(default="application/octet-stream", max_length=100)
+    data: str                                             # base64 بلا بادئة
+
+
+async def store_files(coll, owner_id: str, files: List[FileIn], generic_names: bool = False) -> List[dict]:
+    """يتحقق من كل المرفقات أولًا ثم يحفظها، ويعيد بياناتها الوصفية. `owner_id` = المجموعة أو المحادثة أو الطلب."""
+    if len(files) > MAX_FILES_PER_MSG:
+        raise HTTPException(400, f"الحد الأقصى {MAX_FILES_PER_MSG} ملفات في الرسالة")
+    docs = []
+    for i, f in enumerate(files, 1):
+        ext = f.name.rsplit(".", 1)[-1].strip().lower() if "." in f.name else ""
+        if ext in BLOCKED_EXT:
+            raise HTTPException(400, f"نوع الملف غير مسموح: {f.name}")
+        try:
+            raw = base64.b64decode(f.data, validate=True)
+        except (binascii.Error, ValueError):
+            raise HTTPException(400, "ملف غير صالح")
+        if not raw:
+            raise HTTPException(400, f"الملف {f.name} فارغ")
+        if len(raw) > MAX_FILE_BYTES:
+            raise HTTPException(400, f"الملف {f.name} أكبر من 5 ميغابايت")
+        name = f"مرفق-{i}" + (f".{ext}" if ext else "") if generic_names else f.name     # الشكوى المجهولة: اسم الملف قد يكشف صاحبه
+        docs.append({"id": new_id(), "group_id": owner_id, "name": name, "type": f.type, "size": len(raw), "data": f.data})
+    if docs:
+        await coll.insert_many([dict(d) for d in docs])
+    return [{k: d[k] for k in ("id", "name", "type", "size")} for d in docs]
+
+
+async def read_file(coll, owner_id: str, fid: str) -> dict:
+    f = await coll.find_one({"id": fid, "group_id": owner_id}, {"_id": 0})
+    if not f:
+        raise HTTPException(404, "الملف غير موجود")
+    return f
+
+
 # ------------------------------- الطلبات والنماذج ---------------------------
 # كل طلب = نموذج رقمي (شكوى، إذن خروج، تبرير غياب، سؤال) يرسله العامل إلى مسؤوله المباشر أو المسيّر،
 # أو «استفسار كتابي» يرسله المسيّر/المراقب إلى عامل ويجب عليه الرد كتابةً. لكل طلب سلسلة ردود وقرار.
@@ -1903,10 +1953,12 @@ REQUEST_KINDS = {
     "complaint": {"label": "شكوى", "to": ["manager", "supervisor", "owner"], "decision": False, "anonymous_ok": True},
     "leave_exit": {"label": "إذن بالخروج", "to": ["supervisor", "manager"], "decision": True},
     "absence_excuse": {"label": "تبرير غياب", "to": ["supervisor", "manager"], "decision": True},
+    "leave": {"label": "طلب عطلة", "to": ["supervisor", "manager"], "decision": True},
+    "advance": {"label": "طلب تسبيق", "to": ["manager"], "decision": True},      # المبلغ معلومة خاصة: للمسيّر وحده
     "question": {"label": "سؤال / استفسار", "to": ["supervisor", "manager", "owner"], "decision": False},
     "written_inquiry": {"label": "استفسار كتابي", "to": [], "decision": False},
 }
-REQUEST_STATUS = {"new": "جديد", "answered": "تم الرد", "approved": "موافَق عليه", "rejected": "مرفوض", "issued": "تم الصرف",
+REQUEST_STATUS = {"new": "جديد", "answered": "تم الرد", "approved": "موافَق عليه", "rejected": "مرفوض", "issued": "سُلِّم — ينتظر تأكيد العامل", "received": "تم الاستلام",
                   "closed": "مغلق", "withdrawn": "مسحوب"}
 ROLE_LABEL = {"admin": "المسيّر", "inspector": "مسؤول / مراقب", "employee": "عامل", "owner": "المسؤول العام"}
 TO_LABEL = {"supervisor": "المسؤول المباشر", "manager": "المسيّر", "owner": "المسيّر العام"}
@@ -1936,7 +1988,7 @@ async def supervisors_for(emp_id: str) -> List[str]:
 
 
 class RequestIn(BaseModel):
-    kind: Literal["complaint", "leave_exit", "absence_excuse", "question", "written_inquiry"]
+    kind: Literal["complaint", "leave_exit", "absence_excuse", "leave", "advance", "question", "written_inquiry"]
     to: Literal["supervisor", "manager", "owner"] = "manager"
     anonymous: bool = False                 # شكوى بدون اسم: لا يرى المستلم هوية صاحبها
     subject: str = Field(default="", max_length=140)
@@ -1944,15 +1996,21 @@ class RequestIn(BaseModel):
     fields: dict = {}
     employee_id: Optional[str] = None      # للاستفسار الكتابي: العامل المعني
     deadline_hours: int = Field(default=48, ge=1, le=720)
+    files: List[FileIn] = []
 
 
 class ReplyIn(BaseModel):
-    text: str = Field(min_length=1, max_length=3000)
+    text: str = Field(default="", max_length=3000)
+    files: List[FileIn] = []
+
+
+LEAVE_TYPES = {"annual": "عطلة سنوية", "family": "ظرف عائلي", "sick": "مرضية", "unpaid": "دون أجر", "other": "أخرى"}
 
 
 class DecideIn(BaseModel):
     decision: Literal["approved", "rejected", "closed"]
     note: str = Field(default="", max_length=1000)
+    amount: Optional[float] = Field(default=None, gt=0)      # التسبيق: المبلغ الموافَق عليه إن كان أقل من المطلوب
 
 
 def _clean_fields(kind: str, f: dict) -> dict:
@@ -1965,7 +2023,35 @@ def _clean_fields(kind: str, f: dict) -> dict:
         if not s("from_date"):
             raise HTTPException(400, "حدّد تاريخ الغياب")
         return {"from_date": s("from_date", 10), "to_date": s("to_date", 10) or s("from_date", 10), "has_document": bool(f.get("has_document"))}
+    if kind == "leave":
+        try:
+            d1, d2 = date_cls.fromisoformat(s("from_date", 10)), date_cls.fromisoformat(s("to_date", 10) or s("from_date", 10))
+        except ValueError:
+            raise HTTPException(400, "اكتب تاريخي العطلة بالصيغة سنة-شهر-يوم")
+        if d2 < d1 or (d2 - d1).days > 365:
+            raise HTTPException(400, "تاريخ نهاية العطلة غير صالح")
+        t = s("leave_type") if s("leave_type") in LEAVE_TYPES else "annual"
+        return {"leave_type": t, "leave_label": LEAVE_TYPES[t], "from_date": d1.isoformat(), "to_date": d2.isoformat(), "days": (d2 - d1).days + 1}
+    if kind == "advance":
+        try:
+            amount = float(f.get("amount"))
+        except (TypeError, ValueError):
+            amount = 0
+        if not 0 < amount < 1e9:
+            raise HTTPException(400, "اكتب مبلغ التسبيق")
+        return {"amount": round(amount, 2)}
     return {}
+
+
+async def leave_overlaps(r: dict) -> List[dict]:
+    """زملاء من المنصب نفسه لهم عطلة مقبولة في الفترة ذاتها."""
+    f = r.get("fields") or {}
+    if r["kind"] != "leave":
+        return []
+    me = await db.employees.find_one({"id": r["employee_id"]}, {"_id": 0, "position_id": 1}) or {}
+    mates = [e["id"] for e in await db.employees.find({"position_id": me.get("position_id"), "status": "active", "id": {"$ne": r["employee_id"]}}, {"_id": 0, "id": 1}).to_list(500)]
+    rows = await db.requests.find({"kind": "leave", "status": "approved", "employee_id": {"$in": mates}, "fields.from_date": {"$lte": f["to_date"]}, "fields.to_date": {"$gte": f["from_date"]}}, {"_id": 0, "thread": 0}).to_list(50)
+    return [{"name": x["employee_name"], "from_date": x["fields"]["from_date"], "to_date": x["fields"]["to_date"]} for x in rows]
 
 
 def _req_iso(r: dict) -> dict:
@@ -1976,6 +2062,9 @@ def _req_iso(r: dict) -> dict:
             if v.tzinfo is None:
                 v = v.replace(tzinfo=timezone.utc)
             out[k] = v.isoformat()
+    for k in ("delivered", "received", "decision"):
+        if isinstance(out.get(k), dict) and hasattr(out[k].get("at"), "isoformat"):
+            out[k] = {**out[k], "at": _iso(out[k]["at"])}
     out["thread"] = [{**t, "at": (t["at"].replace(tzinfo=timezone.utc) if t["at"].tzinfo is None else t["at"]).isoformat() if hasattr(t["at"], "isoformat") else t["at"]} for t in r.get("thread", [])]
     return out
 
@@ -2053,6 +2142,10 @@ async def remind_branch(now: datetime) -> None:
         notify([u], "طلبات تنتظر ردّك", f"{n} طلب دون رد منذ أكثر من {LATE_HOURS} ساعة" if n == 1 else f"عدد الطلبات دون رد منذ أكثر من {LATE_HOURS} ساعة: {n}", "/inbox")
 
 
+def _preview(m: dict) -> str:
+    return (m.get("text") or "")[:90] or ("📎 " + m["files"][0]["name"] if m.get("files") else "")
+
+
 def _req_summary(r: dict, user: dict, labels: dict = TO_LABEL) -> dict:
     due = r.get("due_at")
     overdue = bool(due and r["status"] == "new" and r["kind"] == "written_inquiry" and (due.replace(tzinfo=timezone.utc) if due.tzinfo is None else due) < now_utc())
@@ -2060,7 +2153,7 @@ def _req_summary(r: dict, user: dict, labels: dict = TO_LABEL) -> dict:
     last = (r.get("thread") or [])[-1:] or [{}]
     o = _req_iso({k: r.get(k) for k in ("id", "ref", "kind", "to", "subject", "status", "employee_id", "employee_name", "position_name", "created_at", "updated_at", "due_at", "created_by", "created_by_role")})
     o.update({"kind_label": REQUEST_KINDS.get(r["kind"], {"label": "طلب"})["label"], "status_label": REQUEST_STATUS[r["status"]], "overdue": overdue, "unread": bool(unread),
-              "late": _is_staff(user) and _late(r), "replies": len(r.get("thread") or []), "last_text": (last[0].get("text") or "")[:90],
+              "late": _is_staff(user) and _late(r), "replies": len(r.get("thread") or []), "last_text": _preview(last[0]),
               "to_label": labels.get(r.get("to"), ""), "anonymous": bool(r.get("anonymous"))})
     o.pop("thread", None)
     return _hide_identity(o, r, user)
@@ -2124,17 +2217,22 @@ async def create_request(data: RequestIn, user=Depends(current_user)):
             to = "manager"      # لا مسؤول مباشر لهذا العامل في فرعه: يصل الطلب إلى مسيّر الفرع
         if data.kind in ("complaint", "question") and not data.body.strip():
             raise HTTPException(400, "اكتب نص الطلب")
+        if data.kind == "advance" and not data.body.strip():
+            raise HTTPException(400, "اكتب سبب طلب التسبيق")
         if data.kind == "complaint" and not data.subject.strip():
             raise HTTPException(400, "اكتب موضوع الشكوى")
     pos = await db.positions.find_one({"id": (emp or {}).get("position_id")}, {"_id": 0, "name": 1}) or {}
     fields = _clean_fields(data.kind, data.fields or {})
     now = now_utc()
-    subject = data.subject.strip() or {"leave_exit": "طلب إذن بالخروج", "absence_excuse": "تبرير غياب"}.get(data.kind, spec["label"])
-    thread = []
-    if data.body.strip():
-        thread.append({"id": new_id(), "by_id": user["id"], "by_name": user.get("name") or "", "by_role": user["role"], "text": data.body.strip(), "at": now, "type": "message"})
+    subject = data.subject.strip() or {"leave_exit": "طلب إذن بالخروج", "absence_excuse": "تبرير غياب", "leave": "طلب عطلة", "advance": "طلب تسبيق"}.get(data.kind, spec["label"])
     anonymous = bool(data.anonymous and spec.get("anonymous_ok") and data.kind != "written_inquiry")
-    doc = {"id": new_id(), "ref": await _next_ref(), "kind": data.kind, "to": to, "subject": subject, "fields": fields, "status": "new", "anonymous": anonymous,
+    rid, thread = new_id(), []
+    metas = await store_files(db.group_files, rid, data.files, generic_names=anonymous)
+    if metas and data.kind == "absence_excuse":
+        fields["has_document"] = True
+    if data.body.strip() or metas:
+        thread.append({"files": metas, "id": new_id(), "by_id": user["id"], "by_name": user.get("name") or "", "by_role": user["role"], "text": data.body.strip(), "at": now, "type": "message"})
+    doc = {"id": rid, "ref": await _next_ref(), "kind": data.kind, "to": to, "subject": subject, "fields": fields, "status": "new", "anonymous": anonymous,
            "employee_id": emp["id"], "employee_name": emp["full_name"], "position_name": pos.get("name", ""),
            "created_by": user.get("name") or "", "created_by_id": user["id"], "created_by_role": user["role"],
            "created_at": now, "updated_at": now, "thread": thread,
@@ -2210,7 +2308,11 @@ async def get_request(rid: str, user=Depends(current_user)):
                 "can_decide": _is_staff(user) and bool(perms.get("decide_requests")) and r["status"] in ("new", "answered", "approved") and spec["decision"],
                 "can_reply": r["status"] not in ("closed", "withdrawn") and (not _is_staff(user) or bool(perms.get("handle_requests"))),
                 "can_withdraw": user["role"] == "employee" and r["status"] == "new" and r["kind"] != "written_inquiry",
-                "can_close": _is_staff(user) and r["status"] not in ("closed", "withdrawn"),
+                # لا يُغلق تسبيق مقبول قبل أن يؤكد العامل استلامه
+                "can_close": _is_staff(user) and r["status"] not in ("closed", "withdrawn") and not (r["kind"] == "advance" and r["status"] in ("approved", "issued")),
+                "can_deliver": r["kind"] == "advance" and r["status"] == "approved" and user["role"] == "admin",
+                "can_receive": r["kind"] == "advance" and r["status"] == "issued" and _is_author(r, user),
+                "overlaps": await leave_overlaps(r) if _is_staff(user) else [],
                 "absences": [{k: d[k] for k in ("date", "count", "closed")} for d in await excused_absences(r)] if user["role"] == "admin" else []})
     return out
 
@@ -2225,8 +2327,11 @@ async def reply_request(rid: str, data: ReplyIn, user=Depends(current_user)):
     staff = _is_staff(user)
     if staff:
         await require(user, "handle_requests")
+    if not data.text.strip() and not data.files:
+        raise HTTPException(400, "اكتب الرد أو أرفق ملفًا")
+    metas = await store_files(db.group_files, rid, data.files, generic_names=bool(r.get("anonymous")) and not staff)
     now = now_utc()
-    msg = {"id": new_id(), "by_id": user["id"], "by_name": user.get("name") or "", "by_role": user["role"], "text": data.text.strip(), "at": now, "type": "message"}
+    msg = {"id": new_id(), "by_id": user["id"], "by_name": user.get("name") or "", "by_role": user["role"], "text": data.text.strip(), "files": metas, "at": now, "type": "message"}
     upd = {"updated_at": now, "unread_employee": staff, "unread_staff": not staff}
     if r["status"] == "new" and (staff != (r["kind"] == "written_inquiry")):
         upd["status"] = "answered"      # ردّ الطرف المعنيّ على الطلب
@@ -2234,11 +2339,19 @@ async def reply_request(rid: str, data: ReplyIn, user=Depends(current_user)):
         upd["status"] = "answered"
     await db.requests.update_one({"id": rid}, {"$set": upd, "$push": {"thread": msg}})
     if staff:
-        notify(await employee_user_ids([r["employee_id"]]), "ردّ على طلبك", f"{user.get('name') or 'الإدارة'}: {data.text.strip()}", f"/request/{rid}")
+        notify(await employee_user_ids([r["employee_id"]]), "ردّ على طلبك", f"{user.get('name') or 'الإدارة'}: {_preview(msg)}", f"/request/{rid}")
     else:
         who = ANON_NAME if r.get("anonymous") else r["employee_name"]
-        notify(await _request_recipients("owner" if r.get("to") == "owner" else ("supervisor" if (r.get("to") == "supervisor" or r["kind"] == "written_inquiry") else "manager"), r["employee_id"]), f"ردّ من {who}", data.text.strip(), f"/request/{rid}")
+        notify(await _request_recipients("owner" if r.get("to") == "owner" else ("supervisor" if (r.get("to") == "supervisor" or r["kind"] == "written_inquiry") else "manager"), r["employee_id"]), f"ردّ من {who}", _preview(msg), f"/request/{rid}")
     return {"ok": True}
+
+
+@api.get("/requests/{rid}/files/{fid}")
+async def request_file(rid: str, fid: str, user=Depends(current_user)):
+    r = await db.requests.find_one({"id": rid}, {"_id": 0, "thread": 0})
+    if not r or not await _can_see_request(r, user):
+        raise HTTPException(404, "الطلب غير موجود")
+    return await read_file(db.group_files, rid, fid)
 
 
 @api.post("/requests/{rid}/decide")
@@ -2252,25 +2365,66 @@ async def decide_request(rid: str, data: DecideIn, user=Depends(staff_only)):
         await require(user, "decide_requests")
         if not REQUEST_KINDS.get(r["kind"], {}).get("decision"):
             raise HTTPException(400, "لا يتطلب هذا النوع قرارًا")
-        if r["status"] in ("closed", "withdrawn", "rejected", "issued"):
+        if r["status"] in ("closed", "withdrawn", "rejected", "issued", "received"):
             raise HTTPException(400, "تم البتّ في هذا الطلب")
     if data.decision == "closed" and r["status"] in ("closed", "withdrawn"):
         raise HTTPException(400, "الطلب مغلق")
+    if data.decision == "closed" and r["kind"] == "advance" and r["status"] in ("approved", "issued"):
+        raise HTTPException(400, "لا يُغلق التسبيق قبل أن يؤكد العامل استلامه")
+    extra: dict = {}
+    if r["kind"] == "advance" and data.decision == "approved":
+        ok = round(data.amount or r["fields"]["amount"], 2)
+        if ok > r["fields"]["amount"]:
+            raise HTTPException(400, "المبلغ الموافَق عليه أكبر من المطلوب")
+        extra["fields.approved_amount"] = ok
     now = now_utc()
     label = {"approved": "الموافقة على الطلب", "rejected": "رفض الطلب", "closed": "إغلاق الطلب"}[data.decision]
+    full = label + (f" — المبلغ الموافَق عليه: {extra['fields.approved_amount']:,.0f} دج" if extra else "")
     msg = {"id": new_id(), "by_id": user["id"], "by_name": user.get("name") or "", "by_role": user["role"],
-           "text": label + (f": {data.note.strip()}" if data.note.strip() else ""), "at": now, "type": "decision"}
-    await db.requests.update_one({"id": rid}, {"$set": {"status": data.decision, "updated_at": now, "unread_employee": True, "unread_staff": False,
+           "text": full + (f": {data.note.strip()}" if data.note.strip() else ""), "at": now, "type": "decision"}
+    await db.requests.update_one({"id": rid}, {"$set": {**extra, "status": data.decision, "updated_at": now, "unread_employee": True, "unread_staff": False,
                                                        "decision": {"by": user.get("name") or "", "role": user["role"], "at": now, "note": data.note.strip()}},
                                               "$push": {"thread": msg}})
     notify(await employee_user_ids([r["employee_id"]]), "قرار بخصوص طلبك", label, f"/request/{rid}")
     return {"ok": True}
 
 
+async def _advance_step(rid: str, user: dict, need: str, new: str, field: str, text: str) -> dict:
+    """خطوة موثَّقة بالتاريخ والاسم في مسار التسبيق. الشرط على الحالة داخل التحديث يمنع التنفيذ مرتين."""
+    r = await db.requests.find_one({"id": rid, "kind": "advance"}, {"_id": 0})
+    if not r or not await _can_see_request(r, user):
+        raise HTTPException(404, "الطلب غير موجود")
+    now = now_utc()
+    msg = {"id": new_id(), "by_id": user["id"], "by_name": user.get("name") or "", "by_role": user["role"],
+           "text": f"{text}: {r['fields'].get('approved_amount', r['fields']['amount']):,.0f} دج", "at": now, "type": "decision"}
+    staff = _is_staff(user)
+    res = await db.requests.update_one({"id": rid, "status": need}, {"$set": {"status": new, field: {"by": user.get("name") or "", "at": now}, "updated_at": now,
+                                                                              "unread_employee": staff, "unread_staff": not staff}, "$push": {"thread": msg}})
+    if not res.modified_count:
+        raise HTTPException(400, "هذه الخطوة غير متاحة في حالة الطلب الحالية")
+    return r
+
+
+@api.post("/requests/{rid}/advance-delivered")
+async def advance_delivered(rid: str, user=Depends(admin_only)):
+    r = await _advance_step(rid, user, "approved", "issued", "delivered", "سلّم المسيّر التسبيق")
+    notify(await employee_user_ids([r["employee_id"]]), "سُلِّم التسبيق", "افتح الطلب واضغط «استلمت التسبيق» للتأكيد", f"/request/{rid}")
+    return {"ok": True}
+
+
+@api.post("/requests/{rid}/advance-received")
+async def advance_received(rid: str, user=Depends(current_user)):
+    if user["role"] != "employee":
+        raise HTTPException(403, "تأكيد الاستلام للعامل صاحب الطلب")
+    r = await _advance_step(rid, user, "issued", "received", "received", "أكّد العامل استلام التسبيق")
+    notify(await staff_ids(False), "تأكيد استلام تسبيق", r["employee_name"], f"/request/{rid}")
+    return {"ok": True}
+
+
 async def excused_absences(r: dict) -> List[dict]:
     """مخالفات الغياب المسجَّلة على العامل في أيام تبرير مقبول: [{date, count, codes, closed}]."""
     f = r.get("fields") or {}
-    if r["kind"] != "absence_excuse" or r["status"] != "approved":
+    if r["kind"] not in ("absence_excuse", "leave") or r["status"] != "approved":
         return []
     d1, d2 = f.get("from_date") or "", f.get("to_date") or f.get("from_date") or ""
     if not re.match(DATE_RE, d1) or not re.match(DATE_RE, d2):
@@ -2331,7 +2485,8 @@ async def withdraw_request(rid: str, user=Depends(current_user)):
 # ------------------------------- المراسلة (عامل ↔ المسؤول المباشر / المسيّر) ---
 class ChatSendIn(BaseModel):
     to_user_id: str
-    text: str = Field(min_length=1, max_length=2000)
+    text: str = Field(default="", max_length=2000)
+    files: List[FileIn] = []
 
 
 async def _chat_allowed(user: dict) -> None:
@@ -2398,18 +2553,21 @@ async def chat_send(data: ChatSendIn, user=Depends(current_user)):
         # المستلم المراقب/العامل يجب أن تكون المراسلة مفعّلة له
         if not (await perms_for(other)).get("use_messages"):
             raise HTTPException(403, "المراسلة غير مفعّلة لدى المستلم")
+    if not data.text.strip() and not data.files:
+        raise HTTPException(400, "اكتب رسالة أو أرفق ملفًا")
     now = now_utc()
-    chat = await _pair(user, other["id"])
-    msg = {"id": new_id(), "from": user["id"], "text": data.text.strip(), "at": now}
-    if not chat:
-        chat = {"id": new_id(), "pair": sorted([user["id"], other["id"]]), "unread": {}, "created_at": now}
+    old = await _pair(user, other["id"])
+    chat = old or {"id": new_id(), "pair": sorted([user["id"], other["id"]]), "unread": {}, "created_at": now}
+    metas = await store_files(db.group_files, chat["id"], data.files)
+    msg = {"id": new_id(), "from": user["id"], "text": data.text.strip(), "files": metas, "at": now}
+    if not old:
         await db.chats.insert_one(dict(chat))
     await db.chat_messages.insert_one({**msg, "chat_id": chat["id"]})
-    await db.chats.update_one({"id": chat["id"]}, {"$set": {"last_at": now, "last_text": msg["text"][:90], "last_from": user["id"],
+    await db.chats.update_one({"id": chat["id"]}, {"$set": {"last_at": now, "last_text": _preview(msg), "last_from": user["id"],
                                                           f"names.{user['id']}": user.get("name") or "", f"names.{other['id']}": other.get("name") or "",
                                                           f"roles.{user['id']}": user["role"], f"roles.{other['id']}": other["role"]},
                                            "$inc": {f"unread.{other['id']}": 1}})
-    notify([other["id"]], user.get("name") or "رسالة جديدة", msg["text"], f"/chat/{user['id']}")
+    notify([other["id"]], user.get("name") or "رسالة جديدة", _preview(msg), f"/chat/{user['id']}")
     return {"id": msg["id"], "chat_id": chat["id"]}
 
 
@@ -2438,27 +2596,22 @@ async def chat_with(other_id: str, user=Depends(current_user)):
     if chat:
         rows = await db.chat_messages.find({"chat_id": chat["id"]}, {"_id": 0}).sort("at", -1).to_list(200)
         rows.reverse()
-        msgs = [{"id": m["id"], "mine": m["from"] == user["id"], "text": m["text"],
+        msgs = [{"id": m["id"], "mine": m["from"] == user["id"], "text": m["text"], "files": m.get("files", []),
                  "at": (m["at"].replace(tzinfo=timezone.utc) if m["at"].tzinfo is None else m["at"]).isoformat()} for m in rows]
         await db.chats.update_one({"id": chat["id"]}, {"$set": {f"unread.{user['id']}": 0}})
     return {"other": await _contact_row(other), "messages": msgs}
 
 
+@api.get("/chat/with/{other_id}/files/{fid}")
+async def chat_file(other_id: str, fid: str, user=Depends(current_user)):
+    await _chat_allowed(user)
+    chat = await _pair(user, other_id)
+    if not chat:
+        raise HTTPException(404, "الملف غير موجود")
+    return await read_file(db.group_files, chat["id"], fid)
+
+
 # ------------------------------- مجموعات المراسلة (مع مرفقات) ---------------
-import base64
-import binascii
-
-MAX_FILE_BYTES = 5 * 1024 * 1024
-MAX_FILES_PER_MSG = 5
-BLOCKED_EXT = {"exe", "bat", "cmd", "com", "scr", "msi", "js", "vbs", "ps1", "sh", "jar", "apk", "dll", "html", "htm", "svg"}
-
-
-class FileIn(BaseModel):
-    name: str = Field(min_length=1, max_length=160)
-    type: str = Field(default="application/octet-stream", max_length=100)
-    data: str                                             # base64 بلا بادئة
-
-
 class GroupIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     member_ids: List[str] = []
@@ -2553,22 +2706,7 @@ async def group_send(gid: str, data: GroupMsgIn, user=Depends(current_user)):
     text = data.text.strip()
     if not text and not data.files:
         raise HTTPException(400, "اكتب رسالة أو أرفق ملفًا")
-    if len(data.files) > MAX_FILES_PER_MSG:
-        raise HTTPException(400, f"الحد الأقصى {MAX_FILES_PER_MSG} ملفات في الرسالة")
-    metas = []
-    for f in data.files:
-        ext = f.name.rsplit(".", 1)[-1].lower() if "." in f.name else ""
-        if ext in BLOCKED_EXT:
-            raise HTTPException(400, f"نوع الملف غير مسموح: {f.name}")
-        try:
-            raw = base64.b64decode(f.data, validate=True)
-        except (binascii.Error, ValueError):
-            raise HTTPException(400, "ملف غير صالح")
-        if len(raw) > MAX_FILE_BYTES:
-            raise HTTPException(400, f"الملف {f.name} أكبر من 5 ميغابايت")
-        fid = new_id()
-        await db.group_files.insert_one({"id": fid, "group_id": gid, "name": f.name, "type": f.type, "size": len(raw), "data": f.data})
-        metas.append({"id": fid, "name": f.name, "type": f.type, "size": len(raw)})
+    metas = await store_files(db.group_files, gid, data.files)
     now = now_utc()
     await db.group_messages.insert_one({"id": new_id(), "group_id": gid, "from": user["id"], "text": text, "files": metas, "at": now})
     preview = text[:90] or ("📎 " + metas[0]["name"])
@@ -2583,10 +2721,7 @@ async def group_send(gid: str, data: GroupMsgIn, user=Depends(current_user)):
 async def group_file(gid: str, fid: str, user=Depends(current_user)):
     await _chat_allowed(user)
     await _group_for(user, gid)
-    f = await db.group_files.find_one({"id": fid, "group_id": gid}, {"_id": 0})
-    if not f:
-        raise HTTPException(404, "الملف غير موجود")
-    return f
+    return await read_file(db.group_files, gid, fid)
 
 
 @api.put("/groups/{gid}/members")
@@ -2613,6 +2748,265 @@ async def group_delete(gid: str, user=Depends(current_user)):
     await db.group_messages.delete_many({"group_id": gid})
     await db.group_files.delete_many({"group_id": gid})
     return {"ok": True}
+
+
+# ------------------------------- وثائق العمال (بروتوكولات) ------------------
+# documents {id, title, position_ids:[] (فارغة = كل المناصب), version, pages, active, created_by, created_at, updated_at}
+# document_pages {document_id, version, n, data}  صور الصفحات فقط: الملف الأصلي لا يُحفظ ولا يُرسل إلى أحد
+# document_acks {document_id, version, employee_id, employee_name, position_name, title, at}   سجل دائم لا يُحذف
+DOC_MAX_PAGES = 30
+_pdf_lock = threading.Lock()      # مكتبة PDF لا تقبل الاستعمال المتوازي
+
+
+def render_pages(f: FileIn) -> List[str]:
+    """يحوّل PDF أو صورة إلى صور صفحات JPEG (base64)."""
+    try:
+        import io
+        import pypdfium2 as pdfium
+        from PIL import Image, ImageOps
+    except ImportError:
+        raise HTTPException(503, "مكوّن عرض الوثائق غير مثبَّت على الخادم")
+    try:
+        raw = base64.b64decode(f.data, validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(400, "ملف غير صالح")
+    if not raw or len(raw) > 2 * MAX_FILE_BYTES:
+        raise HTTPException(400, "الملف فارغ أو أكبر من 10 ميغابايت")
+
+    def jpeg(im) -> str:
+        im = im.convert("RGB")
+        im.thumbnail((1600, 2300))
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=82)
+        return base64.b64encode(buf.getvalue()).decode()
+    try:
+        if raw[:5] == b"%PDF-":
+            with _pdf_lock:
+                pdf = pdfium.PdfDocument(raw)
+                try:
+                    if len(pdf) > DOC_MAX_PAGES:
+                        raise HTTPException(400, f"الوثيقة أطول من {DOC_MAX_PAGES} صفحة")
+                    out = []
+                    for i in range(len(pdf)):
+                        page = pdf[i]
+                        out.append(jpeg(page.render(scale=min(3.0, 1500 / max(1.0, page.get_width()))).to_pil()))
+                    return out
+                finally:
+                    pdf.close()
+        return [jpeg(ImageOps.exif_transpose(Image.open(io.BytesIO(raw))))]
+    except HTTPException:
+        raise
+    except Exception:  # noqa: BLE001
+        raise HTTPException(400, "تعذر قراءة الملف: أرسل PDF غير محمي بكلمة سر، أو صورة JPG/PNG")
+
+
+class DocumentIn(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    position_ids: List[str] = []
+    file: Optional[FileIn] = None          # عند التعديل: ملف جديد = نسخة جديدة تتطلب الاطلاع من جديد
+
+
+async def _doc_targets(d: dict) -> List[dict]:
+    q: dict = {"status": "active"}
+    if d.get("position_ids"):
+        q["position_id"] = {"$in": d["position_ids"]}
+    return await db.employees.find(q, {"_id": 0, "id": 1, "full_name": 1, "position_id": 1}).sort("full_name", 1).to_list(2000)
+
+
+async def save_document(title: str, position_ids: List[str], pages: Optional[List[str]], by: str, doc_id: Optional[str] = None) -> dict:
+    """داخل سياق الفرع: ينشئ وثيقة أو يعدّلها. صفحات جديدة = نسخة جديدة."""
+    now = now_utc()
+    old = await db.documents.find_one({"id": doc_id}, {"_id": 0}) if doc_id else None
+    if doc_id and not old:
+        raise HTTPException(404, "الوثيقة غير موجودة")
+    d = old or {"id": new_id(), "version": 0, "created_by": by, "created_at": now}
+    before = {e["id"] for e in await _doc_targets(old)} if old else set()
+    d.update({"title": title.strip(), "position_ids": list(dict.fromkeys(position_ids)), "active": True, "updated_at": now})
+    if pages:
+        d["version"] += 1
+        d["pages"] = len(pages)
+        await db.document_pages.insert_many([{"document_id": d["id"], "version": d["version"], "n": i, "data": p} for i, p in enumerate(pages, 1)])
+    await db.documents.update_one({"id": d["id"]}, {"$set": d}, upsert=True)
+    if pages:
+        await db.document_pages.delete_many({"document_id": d["id"], "version": {"$lt": d["version"]}})
+    who = [e["id"] for e in await _doc_targets(d) if pages or e["id"] not in before]
+    notify(await employee_user_ids(who), "وثيقة جديدة للاطلاع", d["title"], "/documents")
+    return d
+
+
+@api.get("/documents")
+async def list_documents(_=Depends(admin_only)):
+    names = {p["id"]: p["name"] for p in await db.positions.find({}, {"_id": 0, "id": 1, "name": 1}).to_list(500)}
+    out = []
+    for d in await db.documents.find({"active": True}, {"_id": 0}).sort("title", 1).to_list(300):
+        acks = {a["employee_id"]: a for a in await db.document_acks.find({"document_id": d["id"], "version": d["version"]}, {"_id": 0}).to_list(3000)}
+        people = [{"employee_id": e["id"], "name": e["full_name"], "position": names.get(e["position_id"], ""), "at": _iso((acks.get(e["id"]) or {}).get("at"))} for e in await _doc_targets(d)]
+        out.append({"id": d["id"], "title": d["title"], "version": d["version"], "pages": d["pages"], "position_ids": d["position_ids"],
+                    "positions": [names[p] for p in d["position_ids"] if p in names], "updated_at": _iso(d["updated_at"]), "people": people})
+    return out
+
+
+@api.post("/documents")
+async def create_document(data: DocumentIn, user=Depends(admin_only)):
+    if not data.file:
+        raise HTTPException(400, "أرفق ملف الوثيقة (PDF أو صورة)")
+    pages = await asyncio.to_thread(render_pages, data.file)
+    d = await save_document(data.title, data.position_ids, pages, user.get("name") or "")
+    return {"id": d["id"], "version": d["version"], "pages": d["pages"]}
+
+
+@api.put("/documents/{did}")
+async def update_document(did: str, data: DocumentIn, user=Depends(admin_only)):
+    pages = await asyncio.to_thread(render_pages, data.file) if data.file else None
+    d = await save_document(data.title, data.position_ids, pages, user.get("name") or "", did)
+    return {"id": d["id"], "version": d["version"], "pages": d["pages"]}
+
+
+@api.delete("/documents/{did}")
+async def archive_document(did: str, _=Depends(admin_only)):
+    res = await db.documents.update_one({"id": did}, {"$set": {"active": False, "updated_at": now_utc()}})      # سجل الاطلاع يبقى
+    if not res.matched_count:
+        raise HTTPException(404, "الوثيقة غير موجودة")
+    return {"ok": True}
+
+
+async def _my_documents(user: dict) -> List[dict]:
+    if not user.get("employee_id"):
+        return []
+    emp = await db.employees.find_one({"id": user["employee_id"]}, {"_id": 0, "position_id": 1})
+    if not emp:
+        return []
+    return await db.documents.find({"active": True, "$or": [{"position_ids": []}, {"position_ids": emp["position_id"]}]}, {"_id": 0}).sort("title", 1).to_list(300)
+
+
+@api.get("/me/documents")
+async def my_documents(user=Depends(current_user)):
+    out = []
+    for d in await _my_documents(user):
+        a = await db.document_acks.find_one({"document_id": d["id"], "version": d["version"], "employee_id": user["employee_id"]}, {"_id": 0, "at": 1})
+        out.append({"id": d["id"], "title": d["title"], "version": d["version"], "pages": d["pages"], "updated_at": _iso(d["updated_at"]), "ack_at": _iso((a or {}).get("at"))})
+    return out
+
+
+@api.get("/documents/{did}/pages/{n}")
+async def document_page(did: str, n: int, user=Depends(current_user)):
+    d = await db.documents.find_one({"id": did, "active": True}, {"_id": 0}) if user["role"] == "admin" else next((x for x in await _my_documents(user) if x["id"] == did), None)
+    p = await db.document_pages.find_one({"document_id": did, "version": d["version"], "n": n}, {"_id": 0}) if d else None
+    if not p:
+        raise HTTPException(404, "الوثيقة غير موجودة")
+    return {"n": n, "version": d["version"], "data": p["data"]}
+
+
+class AckIn(BaseModel):
+    version: int
+
+
+@api.post("/documents/{did}/ack")
+async def ack_document(did: str, data: AckIn, user=Depends(current_user)):
+    d = next((x for x in await _my_documents(user) if x["id"] == did), None)
+    if not d:
+        raise HTTPException(404, "الوثيقة غير موجودة")
+    if d["version"] != data.version:
+        raise HTTPException(409, "صدرت نسخة جديدة من الوثيقة: أعد فتحها ثم أكّد الاطلاع")
+    emp = await db.employees.find_one({"id": user["employee_id"]}, {"_id": 0, "full_name": 1, "position_id": 1})
+    pos = await db.positions.find_one({"id": emp["position_id"]}, {"_id": 0, "name": 1}) or {}
+    key = {"document_id": did, "version": d["version"], "employee_id": user["employee_id"]}
+    await db.document_acks.update_one(key, {"$setOnInsert": {**key, "title": d["title"], "employee_name": emp["full_name"], "position_name": pos.get("name", ""), "at": now_utc()}}, upsert=True)
+    a = await db.document_acks.find_one(key, {"_id": 0})
+    return {"ok": True, "ack_at": _iso(a["at"])}
+
+
+# ------------------------------- مؤشر المتابعة (تراجع الأداء، الغياب، التأخر) ---
+FOLLOWUP_DEFAULTS = {"min_perf": 80.0, "absences": 2, "lates": 5}
+
+
+class FollowupIn(BaseModel):
+    min_perf: float = Field(ge=1, le=100)        # تنبيه إذا نزل أداء الشهر تحت هذه النسبة
+    absences: int = Field(ge=1, le=31)
+    lates: int = Field(ge=1, le=60)
+
+
+async def followup_settings() -> dict:
+    d = await db.settings.find_one({"id": "followup"}, {"_id": 0, "id": 0}) or {}
+    return {k: d.get(k, v) for k, v in FOLLOWUP_DEFAULTS.items()}
+
+
+async def followup_list(today: date_cls) -> dict:
+    """يقارن الفترة نفسها من الشهرين (من اليوم 1 إلى اليوم الحالي) حتى لا يظلم منتصف الشهر أحدًا. للعلم فقط ولا أثر له على المنحة."""
+    cfg, params = await followup_settings(), await sheet_params_doc()
+    cur = today.isoformat()[:7]
+    prev = (today.replace(day=1) - timedelta(days=1)).isoformat()[:7]
+    vt = params["violation_types"]
+    absent = {t["code"] for t in vt if t["code"] == "absence" or "غياب" in t["label"]}
+    late = {t["code"] for t in vt if t["code"] == "late" or "تأخر" in t["label"]} - absent
+    agg: dict = {}
+    seen_prev = False
+    for x in await db.violation_logs.find({"month": {"$in": [cur, prev]}}, {"_id": 0, "employee_id": 1, "date": 1, "month": 1, "counts": 1, "loss": 1}).to_list(20000):
+        seen_prev = seen_prev or x["month"] == prev
+        if int(x["date"][8:10]) > today.day:
+            continue
+        a = agg.setdefault((x["employee_id"], x["month"]), {"counts": {}, "loss": 0.0})
+        a["loss"] += float(x.get("loss") or 0)
+        for c, n in (x.get("counts") or {}).items():
+            a["counts"][c] = a["counts"].get(c, 0) + int(n)
+    names = {p["id"]: p["name"] for p in await db.positions.find({}, {"_id": 0, "id": 1, "name": 1}).to_list(500)}
+    zero = {"counts": {}, "loss": 0.0}
+
+    def q(a):
+        return sheet.calc_row(params, {"losses": a["loss"], "vio_items": sheet.vio_items(vt, a["counts"])}, 0, 0)["q"]
+
+    def count(a, codes):
+        return sum(a["counts"].get(c, 0) for c in codes)
+    out = []
+    for e in await db.employees.find({"status": "active"}, {"_id": 0, "id": 1, "full_name": 1, "position_id": 1}).to_list(2000):
+        now_, old = agg.get((e["id"], cur), zero), agg.get((e["id"], prev), zero)
+        q1, q0, why = q(now_), q(old), []
+        if q1 is not None and q1 * 100 < cfg["min_perf"] - 1e-9:
+            before = f" (الشهر السابق {q0 * 100:.1f}%)" if seen_prev and q0 is not None else ""
+            why.append({"key": "drop", "text": f"الأداء {q1 * 100:.1f}%، أقل من {cfg['min_perf']:g}%{before}"})
+        n1, n0 = count(now_, absent), count(old, absent)
+        if n1 >= cfg["absences"] or (n0 and n1 > n0):
+            why.append({"key": "absence", "text": f"الغياب غير المبرر: {n1} (الشهر السابق {n0})"})
+        l1, l0 = count(now_, late), count(old, late)
+        if l1 >= cfg["lates"]:
+            why.append({"key": "late", "text": f"التأخر: {l1} (الشهر السابق {l0})"})
+        if why:
+            out.append({"employee_id": e["id"], "name": e["full_name"], "position": names.get(e["position_id"], ""), "q": q1, "q_prev": q0 if seen_prev else None, "reasons": why})
+    out.sort(key=lambda x: (-len(x["reasons"]), x["q"] if x["q"] is not None else 1))
+    return {"month": cur, "until_day": today.day, "settings": cfg, "rows": out}
+
+
+@api.get("/followup")
+async def get_followup(user=Depends(staff_only)):
+    if user["role"] != "admin":
+        await require(user, "view_violations")
+        await require(user, "view_sheet")
+    d = await followup_list(now_utc().astimezone(LOCAL_TZ).date())
+    d["rows"] = [r for r in d["rows"] if await in_scope(user, r["employee_id"])]
+    return d
+
+
+@api.put("/followup/settings")
+async def put_followup(data: FollowupIn, _=Depends(admin_only)):
+    await db.settings.update_one({"id": "followup"}, {"$set": {"id": "followup", **data.model_dump()}}, upsert=True)
+    return await followup_settings()
+
+
+async def remind_followup(now: datetime) -> None:
+    """إشعار للمسيّر والمسؤول المباشر عند ظهور سبب جديد لعامل: مرة واحدة لكل سبب في الشهر، ودون أسماء في نص الإشعار."""
+    d = await followup_list(now.astimezone(LOCAL_TZ).date())
+    n: dict = {}
+    for r in d["rows"]:
+        fresh = False
+        for w in r["reasons"]:
+            key = {"employee_id": r["employee_id"], "month": d["month"], "key": w["key"]}
+            res = await db.followup_alerts.update_one(key, {"$setOnInsert": {**key, "at": now}}, upsert=True)
+            fresh = fresh or bool(res.upserted_id)
+        if fresh:
+            for u in await staff_ids(True, r["employee_id"]):
+                n[u] = n.get(u, 0) + 1
+    for u, k in n.items():
+        notify([u], "عمال يحتاجون متابعة", f"عدد العمال الذين ظهر لهم تنبيه جديد: {k}", "/violations")
 
 
 # ------------------------------- Hub (المسؤول العام) ----------------------
@@ -2934,22 +3328,7 @@ async def hub_group_send(gid: str, data: GroupMsgIn, request: Request):
     text = data.text.strip()
     if not text and not data.files:
         raise HTTPException(400, "اكتب رسالة أو أرفق ملفًا")
-    if len(data.files) > MAX_FILES_PER_MSG:
-        raise HTTPException(400, f"الحد الأقصى {MAX_FILES_PER_MSG} ملفات في الرسالة")
-    metas = []
-    for f in data.files:
-        ext = f.name.rsplit(".", 1)[-1].lower() if "." in f.name else ""
-        if ext in BLOCKED_EXT:
-            raise HTTPException(400, f"نوع الملف غير مسموح: {f.name}")
-        try:
-            raw = base64.b64decode(f.data, validate=True)
-        except (binascii.Error, ValueError):
-            raise HTTPException(400, "ملف غير صالح")
-        if len(raw) > MAX_FILE_BYTES:
-            raise HTTPException(400, f"الملف {f.name} أكبر من 5 ميغابايت")
-        fid = new_id()
-        await hub_db.hub_files.insert_one({"id": fid, "group_id": gid, "name": f.name, "type": f.type, "size": len(raw), "data": f.data})
-        metas.append({"id": fid, "name": f.name, "type": f.type, "size": len(raw)})
+    metas = await store_files(hub_db.hub_files, gid, data.files)
     now = now_utc()
     await hub_db.hub_messages.insert_one({"id": new_id(), "group_id": gid, "from": me["key"], "from_name": me["name"], "text": text, "files": metas, "at": now})
     preview = text[:90] or ("📎 " + metas[0]["name"])
@@ -2963,10 +3342,7 @@ async def hub_group_send(gid: str, data: GroupMsgIn, request: Request):
 async def hub_group_file(gid: str, fid: str, request: Request):
     me = await hub_principal(request)
     await _hub_group(gid, me)
-    f = await hub_db.hub_files.find_one({"id": fid, "group_id": gid}, {"_id": 0})
-    if not f:
-        raise HTTPException(404, "الملف غير موجود")
-    return f
+    return await read_file(hub_db.hub_files, gid, fid)
 
 
 @hub.put("/chat/groups/{gid}/members")
@@ -3178,6 +3554,7 @@ async def run_reminders(now: Optional[datetime] = None) -> None:
         try:
             with use_branch(b["db_name"]):
                 await remind_branch(now)
+                await remind_followup(now)
         except Exception:  # noqa: BLE001 — خطأ في فرع لا يوقف بقية الفروع
             logger.exception("reminders failed: %s", b["id"])
     await push_weekly(now)
@@ -3192,6 +3569,47 @@ async def reminder_loop() -> None:
             raise
         except Exception:  # noqa: BLE001
             logger.exception("reminders failed")
+
+
+class HubDocumentIn(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    branch_ids: List[str] = Field(min_length=1)
+    position_names: List[str] = []          # فارغة = كل المناصب
+    file: FileIn
+
+
+@hub.get("/documents/options")
+async def hub_document_options(_=Depends(owner_only)):
+    out = []
+    for b in await hub_db.branches.find({"active": {"$ne": False}}, {"_id": 0}).sort("created_at", 1).to_list(200):
+        with use_branch(b["db_name"]):
+            out.append({"id": b["id"], "name": b["name"], "positions": sorted({p["name"].strip() for p in await db.positions.find({}, {"_id": 0, "name": 1}).to_list(500)}),
+                        "documents": [{"title": d["title"], "version": d["version"]} for d in await db.documents.find({"active": True}, {"_id": 0}).sort("title", 1).to_list(300)]})
+    return out
+
+
+@hub.post("/documents")
+async def hub_publish_document(data: HubDocumentIn, owner=Depends(owner_only)):
+    """ينشر الوثيقة في كل فرع مختار، مطابقًا المناصب بالاسم. العنوان نفسه في الفرع = نسخة جديدة منه لا وثيقة مكرَّرة."""
+    want = {n.strip() for n in data.position_names}
+    plan = []
+    for bid in dict.fromkeys(data.branch_ids):
+        b = await hub_db.branches.find_one({"id": bid}, {"_id": 0})
+        if not b:
+            raise HTTPException(404, "الفرع غير موجود")
+        with use_branch(b["db_name"]):
+            ids = [p["id"] for p in await db.positions.find({}, {"_id": 0, "id": 1, "name": 1}).to_list(500) if p["name"].strip() in want]
+        if want and not ids:       # وإلا لصارت القائمة الفارغة «كل المناصب»
+            raise HTTPException(400, f"لا يوجد أي من هذه المناصب في فرع {b['name']}")
+        plan.append((b, ids))
+    pages = await asyncio.to_thread(render_pages, data.file)
+    out = []
+    for b, ids in plan:
+        with use_branch(b["db_name"]):
+            old = await db.documents.find_one({"title": data.title.strip(), "active": True}, {"_id": 0, "id": 1})
+            d = await save_document(data.title, ids, pages, owner.get("name") or "", (old or {}).get("id"))
+            out.append({"branch": b["name"], "version": d["version"], "employees": len(await _doc_targets(d))})
+    return out
 
 
 @hub.get("/owners")

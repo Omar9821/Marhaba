@@ -3,6 +3,7 @@ import { RefreshControl, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useAuth } from "@/src/auth";
+import { MyDocsCard } from "@/src/components/doc-cards";
 import { BrandCard } from "@/src/components/brand";
 import { currentMonth, money, num } from "@/src/format";
 import { useApi } from "@/src/hooks";
@@ -33,6 +34,7 @@ export default function MyPerformance() {
         <ErrorView message={q.error} onRetry={q.refresh} />
       ) : r ? (
         <ScrollView contentContainerStyle={{ padding: S.lg, gap: S.lg, paddingBottom: (usesNativeTabs ? insets.bottom : 0) + S.xl }} refreshControl={<RefreshControl refreshing={q.refreshing} onRefresh={q.refresh} tintColor={colors.brandPrimary} />}>
+          <MyDocsCard />
           <MonthSwitcher month={month} onChange={setMonth} />
           <BrandCard testID="bonus-hero-card">
             <View style={{ padding: S.xl, gap: S.sm }}>

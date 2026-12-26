@@ -39,6 +39,11 @@ export function dayLabel(iso: string) {
   const dt = new Date(y, m - 1, d);
   return `${DAYS[dt.getDay()]} ${d} ${MONTHS[m - 1]}`;
 }
+/** تاريخ وساعة كاملان: للسجلات المؤرَّخة. */
+export function stamp(iso: string) {
+  const d = new Date(iso), p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
 export const DEDUCTION_LABEL: Record<string, string> = { points: "خصم نقاط", percent: "نسبة من المنحة", amount: "مبلغ مالي" };
 export function deductionText(type: string, value: number, currency = "دج") {
   if (type === "points") return `-${num(value, 1)} نقطة`;

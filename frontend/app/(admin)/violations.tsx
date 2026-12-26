@@ -4,6 +4,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { mutate } from "@/src/api";
 import { useAuth } from "@/src/auth";
+import { FollowupCard } from "@/src/components/followup-card";
 import { parseNum } from "@/src/components/sheet-ui";
 import { dayLabel, money, shiftDay, todayISO } from "@/src/format";
 import { useApi } from "@/src/hooks";
@@ -68,6 +69,7 @@ export default function ViolationsScreen() {
               <Chip key={i.date} label={`${i.date.slice(8)} · ${i.violations} مخالفة${i.loss ? ` · ${money(i.loss)}` : ""}`} selected={i.date === date} onPress={() => setDate(i.date)} />
             ))}
           </Row>
+          {user?.role === "inspector" ? <FollowupCard /> : null}
           <T variant="caption">تفتيشات هذا الشهر: {log.inspections.length}. كل ما يُسجَّل هنا (مخالفات وخسائر) يُحتسب تلقائيًا في منحة الشهر.</T>
           <Row style={{ gap: S.sm }}>
             <StatTile testID="vio-total" icon="warning-outline" label="مخالفات الشهر" value={String(log.total)} />

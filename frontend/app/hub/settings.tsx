@@ -1,3 +1,4 @@
+import { useRouter } from "expo-router";
 import { useState } from "react";
 import { ScrollView, View } from "react-native";
 
@@ -13,6 +14,7 @@ export default function HubSettings() {
   const { colors } = useTheme();
   const { user, logout } = useAuth();
   const toast = useToast();
+  const router = useRouter();
   const [importing, setImporting] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const importTeam = async () => {
@@ -34,6 +36,11 @@ export default function HubSettings() {
           <T variant="caption">{user?.email}</T>
         </Card>
         <PushCard />
+        <Card style={{ gap: S.sm }}>
+          <T variant="h3">وثائق العمال</T>
+          <T variant="caption">انشر البروتوكول لمنصب معيّن في عدة فروع دفعة واحدة.</T>
+          <Btn testID="hub-docs" title="نشر وثيقة للفروع" variant="secondary" icon="document-text-outline" onPress={() => router.push("/hubchat/documents" as any)} />
+        </Card>
         <Card style={{ gap: S.sm }}>
           <T variant="h3">استيراد الفريق والحسابات</T>
           <T variant="caption">ارفع ملف Excel (أعمدة: الفرع، الاسم، المنصب، الدور، اسم المستخدم، كلمة المرور…) لإنشاء الفروع والموظفين والمسيّرين والمراقبين دفعة واحدة.</T>

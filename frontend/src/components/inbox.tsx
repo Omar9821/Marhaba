@@ -12,14 +12,15 @@ import { PushCard } from "@/src/components/push-card";
 import { Btn, Card, Chip, EmptyState, ErrorView, Header, Icon, Loading, Pill, Row, S, Segmented, SyncBadge, T } from "@/src/ui";
 
 export const STATUS_TONE: Record<RequestStatus, "brand" | "success" | "warning" | "error" | "muted"> = {
-  new: "warning", answered: "brand", approved: "success", rejected: "error", issued: "success", closed: "muted", withdrawn: "muted",
+  new: "warning", answered: "brand", approved: "success", rejected: "error", issued: "warning", received: "success", closed: "muted", withdrawn: "muted",
 };
 export const KIND_ICON: Record<string, any> = {
   complaint: "alert-circle-outline", leave_exit: "exit-outline", absence_excuse: "document-text-outline",
+  leave: "airplane-outline", advance: "wallet-outline",
   question: "help-circle-outline", written_inquiry: "mail-unread-outline",
 };
 type Filter = "all" | "open" | "done";
-const OPEN: RequestStatus[] = ["new", "answered", "approved"];
+const OPEN: RequestStatus[] = ["new", "answered", "approved", "issued"];
 
 /** صندوق الطلبات والمراسلة: يُستعمل للعامل (طلباته) وللمسيّر/المراقب (الواردة + الاستفسارات الكتابية). */
 export function InboxView({ staff }: { staff: boolean }) {
@@ -61,7 +62,7 @@ export function InboxView({ staff }: { staff: boolean }) {
             </Row>
             {reqs.loading ? <Loading /> : reqs.error && !reqs.data ? <ErrorView message={reqs.error} onRetry={reqs.refresh} /> : null}
             {reqs.data && list.length === 0 ? (
-              <EmptyState icon="file-tray-outline" title="لا توجد طلبات" subtitle={staff ? "ستظهر هنا طلبات العمال الموجّهة إليك" : "شكوى، إذن خروج، تبرير غياب أو سؤال: ابدأ من الزر أعلاه"} />
+              <EmptyState icon="file-tray-outline" title="لا توجد طلبات" subtitle={staff ? "ستظهر هنا طلبات العمال الموجّهة إليك" : "شكوى، إذن خروج، عطلة، تسبيق، تبرير غياب أو سؤال: ابدأ من الزر أعلاه"} />
             ) : null}
             {list.map((r) => (
               <Pressable key={r.id} testID={`request-${r.id}`} onPress={() => router.push(`/request/${r.id}` as any)}>

@@ -36,6 +36,9 @@ export default function SheetParamsScreen() {
   const [saving, setSaving] = useState(false);
   const { user } = useAuth();
   const bp = useApi<{ gross_margin: number }>(user?.is_owner ? "/bonus/params" : null);   // هامش ربح الفرع (للمسؤول العام)
+  const fu = useApi<{ settings: Record<string, number> }>("/followup");
+  const [fs, setFs] = useState<Record<string, string>>({});
+  useEffect(() => { if (fu.data) setFs(Object.fromEntries(Object.entries(fu.data.settings).map(([k, v]) => [k, String(v)]))); }, [fu.data]);
   const [margin, setMargin] = useState("");
   useEffect(() => { if (bp.data) setMargin(String(Math.round(bp.data.gross_margin * 1e4) / 100)); }, [bp.data]);
 
@@ -59,6 +62,7 @@ export default function SheetParamsScreen() {
     if (bp.data && (mg === null || mg < 0 || mg > 100)) return toast("هامش الربح بين 0 و100%", "error");
     setSaving(true);
     try {
+      if (fu.data) await api.put("/followup/settings", { min_perf: parseNum(fs.min_perf ?? ""), absences: parseNum(fs.absences ?? ""), lates: parseNum(fs.lates ?? "") });
       if (bp.data) await api.put("/bonus/params", { params: { gross_margin: (mg ?? 0) / 100 } });
       await api.put("/sheet/params", { ...q.data, ...body });
       toast("تم حفظ المعاملات");
@@ -86,6 +90,15 @@ export default function SheetParamsScreen() {
                 ))}
               </Card>
             ))}
+            {fu.data ? (
+              <Card style={{ gap: S.md }}>
+                <T variant="h3">تنبيه «يحتاج متابعة»</T>
+                <T variant="caption">يظهر للمسيّر والمسؤول المباشر فقط، ولا يغيّر أي حساب.</T>
+                <Field testID="fu-drop" label="الأداء أقل من (%)" value={fs.min_perf ?? ""} onChangeText={(v) => setFs((s) => ({ ...s, min_perf: v }))} keyboardType="decimal-pad" />
+                <Field testID="fu-abs" label="عدد الغيابات غير المبررة في الشهر" value={fs.absences ?? ""} onChangeText={(v) => setFs((s) => ({ ...s, absences: v }))} keyboardType="number-pad" />
+                <Field testID="fu-late" label="عدد التأخرات في الشهر" value={fs.lates ?? ""} onChangeText={(v) => setFs((s) => ({ ...s, lates: v }))} keyboardType="number-pad" />
+              </Card>
+            ) : null}
             {bp.data ? (
               <Card style={{ gap: S.md }}>
                 <T variant="h3">هامش ربح هذا الفرع</T>

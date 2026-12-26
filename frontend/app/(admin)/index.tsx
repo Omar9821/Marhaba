@@ -4,6 +4,7 @@ import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from "react-n
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useAuth } from "@/src/auth";
+import { FollowupCard } from "@/src/components/followup-card";
 import { BrandCard } from "@/src/components/brand";
 import { currentMonth, money, num } from "@/src/format";
 import { useApi } from "@/src/hooks";
@@ -62,6 +63,7 @@ export default function AdminDashboard() {
             <StatTile testID="stat-employees" icon="people-outline" label="موظف نشط" value={String(rep.rows.length)} />
             <StatTile testID="stat-infractions" icon="warning-outline" label="مخالفة" value={String(vq.data?.total ?? 0)} />
           </Row>
+          <FollowupCard />
           {rep.rows.length === 0 ? (
             <EmptyState title="لا توجد بيانات لهذا الشهر" subtitle="أضف موظفين ثم املأ جدول الأداء الشهري" action={<Btn title="إضافة بيانات" onPress={() => router.push("/settings/employees" as any)} testID="empty-add-data-button" />} />
           ) : (
