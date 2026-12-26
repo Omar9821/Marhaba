@@ -3,6 +3,7 @@ import { ScrollView, View } from "react-native";
 
 import { api } from "@/src/api";
 import { useAuth } from "@/src/auth";
+import { PushCard } from "@/src/components/push-card";
 import { pickFiles } from "@/src/files";
 import { useTheme } from "@/src/theme";
 import { Btn, Card, ConfirmSheet, Header, S, T, useToast } from "@/src/ui";
@@ -32,6 +33,7 @@ export default function HubSettings() {
           <T>{user?.name ?? "المسؤول العام"}</T>
           <T variant="caption">{user?.email}</T>
         </Card>
+        <PushCard />
         <Card style={{ gap: S.sm }}>
           <T variant="h3">استيراد الفريق والحسابات</T>
           <T variant="caption">ارفع ملف Excel (أعمدة: الفرع، الاسم، المنصب، الدور، اسم المستخدم، كلمة المرور…) لإنشاء الفروع والموظفين والمسيّرين والمراقبين دفعة واحدة.</T>

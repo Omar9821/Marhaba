@@ -54,10 +54,14 @@ export function useInboxSummary(enabled: boolean) {
   useEffect(() => {
     if (!enabled) return;
     let alive = true;
-    const tick = () => api.get("/requests/summary").then((r) => { if (alive) setS(r); setAppBadge((r.total ?? 0) + (r.announcements ?? 0)); }).catch(() => {});
+    const hidden = () => typeof document !== "undefined" && document.hidden;
+    const tick = () => hidden() ? undefined : api.get("/requests/summary").then((r) => { if (alive) setS(r); setAppBadge((r.total ?? 0) + (r.announcements ?? 0)); }).catch(() => {});
     tick();
     const t = setInterval(tick, 30000);
-    return () => { alive = false; clearInterval(t); };
+    // لا طلبات والتطبيق في الخلفية؛ يُحدَّث العدّاد فور العودة إليه
+    const web = typeof document !== "undefined" && !!document.addEventListener;
+    if (web) document.addEventListener("visibilitychange", tick);
+    return () => { alive = false; clearInterval(t); if (web) document.removeEventListener("visibilitychange", tick); };
   }, [enabled]);
   return s;
 }

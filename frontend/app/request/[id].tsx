@@ -8,7 +8,7 @@ import { dayLabel } from "@/src/format";
 import { useApi } from "@/src/hooks";
 import { useTheme } from "@/src/theme";
 import { RequestDetail } from "@/src/types";
-import { Btn, Card, EmptyState, ErrorView, Field, Header, Loading, Pill, Row, S, T, useToast } from "@/src/ui";
+import { Btn, Card, Chip, EmptyState, ErrorView, Field, Header, Loading, Pill, Row, S, T, useToast } from "@/src/ui";
 
 function when(iso: string) {
   return `${dayLabel(iso.slice(0, 10))} · ${new Date(iso).toLocaleTimeString("ar-DZ", { hour: "2-digit", minute: "2-digit" })}`;
@@ -37,6 +37,10 @@ export default function RequestScreen() {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const r = q.data;
+  const [skip, setSkip] = useState<string[]>([]);   // أيام استثناها المسيّر من الإلغاء
+  const absences = r?.absences ?? [];
+  const openDays = absences.filter((a) => !a.closed);
+  const picked = openDays.filter((a) => !skip.includes(a.date)).map((a) => a.date);
 
   const act = async (fn: () => Promise<any>, ok: string) => {
     setBusy(true);
@@ -97,6 +101,19 @@ export default function RequestScreen() {
                   </Row>
                 ) : null}
                 {r.can_close ? <Btn testID="decide-close" variant="outline" title="إغلاق الطلب" loading={busy} onPress={() => decide("closed", "أُغلق الطلب")} /> : null}
+              </Card>
+            ) : null}
+            {absences.length ? (
+              <Card style={{ gap: S.sm }} testID="absence-card">
+                <T variant="label">مخالفة غياب مسجَّلة رغم قبول التبرير</T>
+                <T variant="caption">اختر الأيام التي تُلغى فيها مخالفة الغياب. بقية مخالفات اليوم والخسائر لا تتغير، ويُعاد حساب الأداء.</T>
+                <Row style={{ gap: S.sm, flexWrap: "wrap" }}>
+                  {openDays.map((a) => <Chip key={a.date} testID={`absence-${a.date}`} label={dayLabel(a.date)} selected={picked.includes(a.date)}
+                    onPress={() => setSkip((s) => (s.includes(a.date) ? s.filter((x) => x !== a.date) : [...s, a.date]))} />)}
+                </Row>
+                {openDays.length < absences.length ? <T variant="caption" color="warning">أيام في شهر مغلق (افتح الشهر أولًا): {absences.filter((a) => a.closed).map((a) => dayLabel(a.date)).join("، ")}</T> : null}
+                {openDays.length ? <Btn testID="absence-clear" title="إلغاء مخالفة الغياب" icon="checkmark-done-outline" loading={busy} disabled={!picked.length}
+                  onPress={() => act(() => api.post(`/requests/${id}/clear-absence`, { dates: picked }), "أُلغيت مخالفة الغياب")} /> : null}
               </Card>
             ) : null}
             {r.can_withdraw ? <Btn testID="withdraw" variant="outline" title="سحب الطلب" loading={busy} onPress={() => act(() => api.post(`/requests/${id}/withdraw`), "تم سحب الطلب").then(() => router.back())} /> : null}

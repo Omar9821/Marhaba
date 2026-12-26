@@ -76,6 +76,7 @@ export function InboxView({ staff }: { staff: boolean }) {
                   <Row style={{ gap: S.sm, flexWrap: "wrap" }}>
                     <Pill label={r.kind_label} tone="muted" />
                     <Pill label={r.status_label} tone={STATUS_TONE[r.status]} />
+                    {r.late ? <Pill label="دون رد منذ أكثر من 24 ساعة" tone="error" /> : null}
                     {r.overdue ? <Pill label="تجاوز المهلة" tone="error" /> : null}
                     {r.to === "supervisor" && r.kind !== "written_inquiry" ? <Pill label={`إلى ${r.to_label}`} tone="muted" /> : null}
                   </Row>

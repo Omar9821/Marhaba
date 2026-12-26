@@ -37,11 +37,12 @@ def login(c, email, pw):
 def shop(c):
     """فرع تجاري بعامل بلا مسؤول."""
     ow = login(c, "owner@company.dz", "Owner@123456")
-    bid = c.post("/api/hub/branches", json={"name": "محل", "activity": "commercial", "admin_email": "boss@shop.dz", "admin_password": "Secret123"}, headers=ow).json()["id"]
-    adm = login(c, "boss@shop.dz", "Secret123")
+    k = server.new_id()[:6]      # بريد فريد: قد يُستعمل الفرع التجريبي في أكثر من ملف اختبار
+    bid = c.post("/api/hub/branches", json={"name": "محل", "activity": "commercial", "admin_email": f"boss.{k}@shop.dz", "admin_password": "Secret123"}, headers=ow).json()["id"]
+    adm = login(c, f"boss.{k}@shop.dz", "Secret123")
     pos = c.get("/api/positions", headers=adm).json()[0]["id"]
-    e = c.post("/api/employees", json={"full_name": "بائع", "email": "w@shop.dz", "password": "Secret123", "position_id": pos}, headers=adm).json()
-    yield {"owner": ow, "bid": bid, "adm": adm, "pos": pos, "eid": e["id"], "emp": login(c, "w@shop.dz", "Secret123"), "db": f"{server.MAIN_DB_NAME}_b_{bid}"}
+    e = c.post("/api/employees", json={"full_name": "بائع", "email": f"w.{k}@shop.dz", "password": "Secret123", "position_id": pos}, headers=adm).json()
+    yield {"owner": ow, "bid": bid, "adm": adm, "pos": pos, "eid": e["id"], "emp": login(c, f"w.{k}@shop.dz", "Secret123"), "db": f"{server.MAIN_DB_NAME}_b_{bid}"}
     c.put(f"/api/hub/branches/{bid}", json={"active": False}, headers=ow)      # لا يؤثر على بقية ملفات الاختبار
 
 

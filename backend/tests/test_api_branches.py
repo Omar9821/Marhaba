@@ -121,7 +121,7 @@ def test_branches(c):
     # المسؤول العام يدخل الفرع بصلاحيات المسيّر
     assert c.get("/api/sheet", headers={**owner, "X-Branch": bid}).status_code == 200
     ov = c.get("/api/hub/overview", headers=owner).json()
-    assert {b["id"] for b in ov["branches"]} == {"main", bid} and ov["totals"]["employees"] >= 8
+    assert {"main", bid} <= {b["id"] for b in ov["branches"]} and ov["totals"]["employees"] >= 8
     assert c.get("/api/hub/overview", headers=login(c, "admin@company.dz", "Admin@123")).status_code == 403
     assert c.post("/api/hub/branches", json={"name": "مكرر", "admin_email": "svc@x.dz", "admin_password": "Secret123"}, headers=owner).status_code == 400
     assert c.put(f"/api/hub/branches/{bid}", json={"active": False}, headers=owner).status_code == 200

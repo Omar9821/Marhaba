@@ -114,7 +114,9 @@ INDEXES: dict[str, list[IndexModel]] = {
                       IndexModel([("created_at", DESCENDING)], name="created")],
     "requests": [IndexModel([("id", ASCENDING)], name="id", unique=True),
                  IndexModel([("employee_id", ASCENDING), ("updated_at", DESCENDING)], name="emp_updated"),
-                 IndexModel([("updated_at", DESCENDING)], name="updated")],
+                 IndexModel([("updated_at", DESCENDING)], name="updated"),
+                 IndexModel([("unread_staff", ASCENDING)], name="unread_staff"),
+                 IndexModel([("status", ASCENDING), ("kind", ASCENDING)], name="status_kind")],
     "push_subs": [IndexModel([("user_id", ASCENDING), ("endpoint", ASCENDING)], name="user_endpoint", unique=True)],
     "chats": [IndexModel([("id", ASCENDING)], name="id", unique=True),
               IndexModel([("pair", ASCENDING)], name="pair")],
@@ -415,6 +417,14 @@ def public_user(u: dict) -> dict:
     return {k: u.get(k) for k in ("id", "email", "name", "role", "employee_id", "picture")}
 
 
+async def account_disabled(u: dict) -> bool:
+    """حساب موظف مؤرشف (عاملًا كان أو مراقبًا): لا دخول ولا إشعارات ولا مراسلة."""
+    if u.get("role") not in ("employee", "inspector") or not u.get("employee_id"):
+        return False
+    emp = await db.employees.find_one({"id": u["employee_id"]}, {"_id": 0, "status": 1})
+    return bool(emp and emp.get("status", "active") != "active")
+
+
 async def current_user(request: Request) -> dict:
     payload = decode_token(request)
     if payload and payload.get("owner"):
@@ -441,10 +451,8 @@ async def current_user(request: Request) -> dict:
     user = await db.users.find_one({"id": user_id}, {"_id": 0})
     if not user:
         raise HTTPException(401, "المستخدم غير موجود")
-    if user["role"] == "employee" and user.get("employee_id"):
-        emp = await db.employees.find_one({"id": user["employee_id"]}, {"_id": 0, "status": 1})
-        if emp and emp.get("status") != "active":
-            raise HTTPException(401, "الحساب معطل")
+    if await account_disabled(user):
+        raise HTTPException(401, "الحساب معطل")
     return user
 
 
@@ -483,12 +491,16 @@ async def login(data: LoginIn):
         u = {**owner, "role": "owner", "is_owner": True}
         return {"token": make_jwt(owner["id"], owner=True), "user": {**public_user(u), "perms": {}, "is_owner": True}}
     branches = await hub_db.branches.find({"active": {"$ne": False}}, {"_id": 0}).sort("created_at", 1).to_list(200)
+    disabled = False
     for b in branches:
         with use_branch(b["db_name"]):
             user = await db.users.find_one({"email": email}, {"_id": 0})
             if good(user):
+                if await account_disabled(user):
+                    disabled = True
+                    continue
                 return {"token": make_jwt(user["id"], branch=b["id"]), "user": await user_payload(user)}
-    raise HTTPException(401, "البريد الإلكتروني أو كلمة المرور غير صحيحة")
+    raise HTTPException(401, "الحساب معطل" if disabled else "البريد الإلكتروني أو كلمة المرور غير صحيحة")
 
 
 @api.post("/auth/session")
@@ -1799,7 +1811,12 @@ def _send_one(sub: dict, payload: str) -> Optional[int]:
 async def _notify_task(user_ids: List[str], title: str, body: str, url: str) -> None:
     import json
     subs = await db.push_subs.find({"user_id": {"$in": list(user_ids)}}, {"_id": 0}).to_list(500)
+    # أجهزة المسؤول العام المسجَّلة من البوابة العامة (دون تكرار جهاز مسجَّل في الفرع أيضًا)
+    seen = {s_["endpoint"] for s_ in subs}
+    hub_subs = [s_ for s_ in await hub_db.push_subs.find({"user_id": {"$in": list(user_ids)}}, {"_id": 0}).to_list(50) if s_["endpoint"] not in seen]
     badges: dict = {}
+    off = {u["id"] for u in await db.users.find({"id": {"$in": list(user_ids)}}, {"_id": 0}).to_list(500) if await account_disabled(u)}
+    subs = [s_ for s_ in subs if s_["user_id"] not in off]
     for uid in {s_["user_id"] for s_ in subs}:   # عدّاد غير المقروء الذي يظهر على أيقونة التطبيق
         try:
             u = await db.users.find_one({"id": uid}, {"_id": 0})
@@ -1813,6 +1830,15 @@ async def _notify_task(user_ids: List[str], title: str, body: str, url: str) -> 
         code = await asyncio.to_thread(_send_one, sub, payload)
         if code in (404, 410):
             await db.push_subs.delete_one({"user_id": sub["user_id"], "endpoint": sub["endpoint"]})
+    await _send_hub_subs(hub_subs, title, body)
+
+
+async def _send_hub_subs(subs: List[dict], title: str, body: str) -> None:
+    import json
+    for sub in subs:
+        code = await asyncio.to_thread(_send_one, sub, json.dumps({"title": title, "body": body[:240], "url": "/hub", "badge": 1}, ensure_ascii=False))
+        if code in (404, 410):
+            await hub_db.push_subs.delete_one({"user_id": sub["user_id"], "endpoint": sub["endpoint"]})
 
 
 def notify(user_ids, title: str, body: str, url: str = "/") -> None:
@@ -1854,18 +1880,19 @@ async def push_key(_=Depends(current_user)):
 
 @api.post("/push/subscribe")
 async def push_subscribe(data: PushSubIn, user=Depends(current_user)):
-    if user["role"] == "owner":
-        raise HTTPException(403, "غير متاح")
     if not data.keys.get("p256dh") or not data.keys.get("auth"):
         raise HTTPException(400, "اشتراك غير صالح")
-    await db.push_subs.update_one({"user_id": user["id"], "endpoint": data.endpoint},
+    await (hub_db if user["role"] == "owner" else db).push_subs.update_one({"user_id": user["id"], "endpoint": data.endpoint},
                                   {"$set": {"keys": {"p256dh": str(data.keys["p256dh"]), "auth": str(data.keys["auth"])}, "created_at": now_utc()}}, upsert=True)
     return {"ok": True}
 
 
 @api.post("/push/unsubscribe")
 async def push_unsubscribe(data: PushUnsubIn, user=Depends(current_user)):
-    await db.push_subs.delete_one({"user_id": user["id"], "endpoint": data.endpoint})
+    if user.get("is_owner"):
+        await hub_db.push_subs.delete_one({"user_id": user["id"], "endpoint": data.endpoint})
+    if user["role"] != "owner":
+        await db.push_subs.delete_one({"user_id": user["id"], "endpoint": data.endpoint})
     return {"ok": True}
 
 
@@ -1987,6 +2014,45 @@ def _hide_identity(out: dict, r: dict, user: dict) -> dict:
     return out
 
 
+LATE_HOURS = 24
+LOCAL_TZ = timezone(timedelta(hours=1))      # توقيت الجزائر (ثابت طوال السنة)
+
+
+def _aware(d: datetime) -> datetime:
+    return d.replace(tzinfo=timezone.utc) if d.tzinfo is None else d
+
+
+def _late(r: dict, now: Optional[datetime] = None) -> bool:
+    """طلب عامل لم يردّ عليه أحد منذ أكثر من 24 ساعة."""
+    return r["status"] == "new" and r["kind"] != "written_inquiry" and _aware(r["created_at"]) < (now or now_utc()) - timedelta(hours=LATE_HOURS)
+
+
+async def remind_branch(now: datetime) -> None:
+    """داخل سياق الفرع. تذكير واحد لكل طلب: للمستلم بعد 24 ساعة دون رد (إشعار واحد يجمع الطلبات)، وللعامل قبل انتهاء مهلة الاستفسار الكتابي."""
+    late: dict = {}
+    for r in await db.requests.find({"status": "new", "reminded_at": None}, {"_id": 0, "thread": 0}).to_list(2000):
+        if r["kind"] == "written_inquiry":
+            if not r.get("due_at"):
+                continue
+            due, made = _aware(r["due_at"]), _aware(r["created_at"])
+            if not (due - min(timedelta(hours=14), (due - made) / 2) <= now < due):
+                continue
+            hrs = max(1, round((due - now).total_seconds() / 3600))
+            ids, msg = await employee_user_ids([r["employee_id"]]), f"{r['subject']} — بقي نحو {hrs} ساعة للرد كتابيًا"
+        elif _late(r, now):
+            ids, msg = await _request_recipients(r.get("to") or "manager", r["employee_id"]), None
+        else:
+            continue
+        await db.requests.update_one({"id": r["id"]}, {"$set": {"reminded_at": now}})
+        if msg:
+            notify(ids, "مهلة الاستفسار الكتابي تقترب", msg, f"/request/{r['id']}")
+        else:
+            for u in ids:
+                late[u] = late.get(u, 0) + 1
+    for u, n in late.items():
+        notify([u], "طلبات تنتظر ردّك", f"{n} طلب دون رد منذ أكثر من {LATE_HOURS} ساعة" if n == 1 else f"عدد الطلبات دون رد منذ أكثر من {LATE_HOURS} ساعة: {n}", "/inbox")
+
+
 def _req_summary(r: dict, user: dict, labels: dict = TO_LABEL) -> dict:
     due = r.get("due_at")
     overdue = bool(due and r["status"] == "new" and r["kind"] == "written_inquiry" and (due.replace(tzinfo=timezone.utc) if due.tzinfo is None else due) < now_utc())
@@ -1994,7 +2060,7 @@ def _req_summary(r: dict, user: dict, labels: dict = TO_LABEL) -> dict:
     last = (r.get("thread") or [])[-1:] or [{}]
     o = _req_iso({k: r.get(k) for k in ("id", "ref", "kind", "to", "subject", "status", "employee_id", "employee_name", "position_name", "created_at", "updated_at", "due_at", "created_by", "created_by_role")})
     o.update({"kind_label": REQUEST_KINDS.get(r["kind"], {"label": "طلب"})["label"], "status_label": REQUEST_STATUS[r["status"]], "overdue": overdue, "unread": bool(unread),
-              "replies": len(r.get("thread") or []), "last_text": (last[0].get("text") or "")[:90],
+              "late": _is_staff(user) and _late(r), "replies": len(r.get("thread") or []), "last_text": (last[0].get("text") or "")[:90],
               "to_label": labels.get(r.get("to"), ""), "anonymous": bool(r.get("anonymous"))})
     o.pop("thread", None)
     return _hide_identity(o, r, user)
@@ -2106,15 +2172,17 @@ async def list_requests(status: Optional[str] = None, kind: Optional[str] = None
 async def _summary_for(user: dict) -> dict:
     if user["role"] == "owner":
         return {"requests": 0, "chat": 0, "announcements": 0, "total": 0}
-    items = await db.requests.find({}, {"_id": 0}).to_list(2000)
-    visible = [r for r in items if await _can_see_request(r, user)]
-    if _is_staff(user) and user["role"] != "admin" and not (await perms_for(user)).get("handle_requests"):
-        visible = []
-    reqs = sum(1 for r in visible if (r.get("unread_staff") if _is_staff(user) else r.get("unread_employee")))
+    # غير المقروء فقط وبالحقول اللازمة وحدها: هذا العدّاد يُطلب كل 30 ثانية من كل جهاز
+    reqs = 0
+    if not (_is_staff(user) and user["role"] != "admin" and not (await perms_for(user)).get("handle_requests")):
+        rq = {"unread_staff": True} if _is_staff(user) else {"employee_id": user.get("employee_id"), "unread_employee": True}
+        fields = {"_id": 0, "to": 1, "kind": 1, "employee_id": 1, "created_by_id": 1, "created_by_role": 1}
+        for r in await db.requests.find(rq, fields).to_list(2000):
+            reqs += 1 if await _can_see_request(r, user) else 0
     chats = await db.chats.find({f"unread.{user['id']}": {"$gt": 0}}, {"_id": 0, "unread": 1}).to_list(500)
     chat_n = sum(int((c.get("unread") or {}).get(user["id"], 0)) for c in chats)
-    anns = await db.announcements.find({}, {"_id": 0, "audience": 1, "employee_ids": 1, "read_by": 1}).to_list(300)
-    ann_n = sum(1 for a in anns if visible_to(a, user) and user["id"] not in (a.get("read_by") or []))
+    anns = await db.announcements.find({"read_by": {"$ne": user["id"]}}, {"_id": 0, "audience": 1, "employee_ids": 1}).to_list(300)
+    ann_n = sum(1 for a in anns if visible_to(a, user))
     return {"requests": reqs, "chat": chat_n, "announcements": ann_n, "total": reqs + chat_n}
 
 
@@ -2142,7 +2210,8 @@ async def get_request(rid: str, user=Depends(current_user)):
                 "can_decide": _is_staff(user) and bool(perms.get("decide_requests")) and r["status"] in ("new", "answered", "approved") and spec["decision"],
                 "can_reply": r["status"] not in ("closed", "withdrawn") and (not _is_staff(user) or bool(perms.get("handle_requests"))),
                 "can_withdraw": user["role"] == "employee" and r["status"] == "new" and r["kind"] != "written_inquiry",
-                "can_close": _is_staff(user) and r["status"] not in ("closed", "withdrawn")})
+                "can_close": _is_staff(user) and r["status"] not in ("closed", "withdrawn"),
+                "absences": [{k: d[k] for k in ("date", "count", "closed")} for d in await excused_absences(r)] if user["role"] == "admin" else []})
     return out
 
 
@@ -2198,6 +2267,56 @@ async def decide_request(rid: str, data: DecideIn, user=Depends(staff_only)):
     return {"ok": True}
 
 
+async def excused_absences(r: dict) -> List[dict]:
+    """مخالفات الغياب المسجَّلة على العامل في أيام تبرير مقبول: [{date, count, codes, closed}]."""
+    f = r.get("fields") or {}
+    if r["kind"] != "absence_excuse" or r["status"] != "approved":
+        return []
+    d1, d2 = f.get("from_date") or "", f.get("to_date") or f.get("from_date") or ""
+    if not re.match(DATE_RE, d1) or not re.match(DATE_RE, d2):
+        return []
+    codes = [t["code"] for t in (await sheet_params_doc())["violation_types"] if t["code"] == "absence" or "غياب" in t["label"]]
+    out = []
+    for x in await db.violation_logs.find({"employee_id": r["employee_id"], "date": {"$gte": d1, "$lte": d2}}, {"_id": 0}).sort("date", 1).to_list(100):
+        hit = [c for c in codes if int((x.get("counts") or {}).get(c) or 0) > 0]
+        if hit:
+            out.append({"date": x["date"], "count": sum(int(x["counts"][c]) for c in hit), "codes": hit,
+                        "closed": (await month_state(x["date"][:7])).get("status") == "closed"})
+    return out
+
+
+class ClearAbsenceIn(BaseModel):
+    dates: List[str] = Field(min_length=1, max_length=100)
+
+
+@api.post("/requests/{rid}/clear-absence")
+async def clear_absence(rid: str, data: ClearAbsenceIn, user=Depends(admin_only)):
+    """المسيّر يلغي مخالفة الغياب (وحدها) في أيام بُرِّر غيابها؛ بقية مخالفات اليوم وخسائره وملاحظته لا تُمس."""
+    r = await db.requests.find_one({"id": rid}, {"_id": 0})
+    if not r or not await _can_see_request(r, user):
+        raise HTTPException(404, "الطلب غير موجود")
+    days = [d for d in await excused_absences(r) if d["date"] in data.dates]
+    if not days:
+        raise HTTPException(400, "لا توجد مخالفة غياب في هذه الأيام")
+    for m in {d["date"][:7] for d in days}:
+        await month_guard(m, user)
+    now, by = now_utc(), user.get("name") or ""
+    for d in days:
+        key = {"employee_id": r["employee_id"], "date": d["date"]}
+        x = await db.violation_logs.find_one(key, {"_id": 0})
+        counts = {c: n for c, n in (x.get("counts") or {}).items() if c not in d["codes"]}
+        if not counts and not x.get("loss") and not (x.get("note") or "").strip():
+            await db.violation_logs.delete_one(key)
+            continue
+        hist = {"at": now, "by": by, "by_role": user["role"], "counts": counts, "loss": x.get("loss") or 0, "note": x.get("note") or "", "excuse": r["ref"]}
+        await db.violation_logs.update_one(key, {"$set": {"counts": counts, "by": by, "by_role": user["role"], "updated_at": now}, "$push": {"history": hist}})
+    text = "أُلغيت مخالفة الغياب ليوم: " + "، ".join(d["date"] for d in days)
+    msg = {"id": new_id(), "by_id": user["id"], "by_name": by, "by_role": user["role"], "text": text, "at": now, "type": "decision"}
+    await db.requests.update_one({"id": rid}, {"$set": {"updated_at": now, "unread_employee": True}, "$push": {"thread": msg}})
+    notify(await employee_user_ids([r["employee_id"]]), "قُبل تبرير غيابك", text, f"/request/{rid}")
+    return {"ok": True, "cleared": [d["date"] for d in days]}
+
+
 @api.post("/requests/{rid}/withdraw")
 async def withdraw_request(rid: str, user=Depends(current_user)):
     r = await db.requests.find_one({"id": rid}, {"_id": 0})
@@ -2235,7 +2354,7 @@ async def chat_contacts(user=Depends(current_user)):
         users = await db.users.find({"id": {"$ne": user["id"]}}, {"_id": 0}).to_list(2000)
     out = []
     for u in users:
-        if u["id"] == user["id"]:
+        if u["id"] == user["id"] or (u["role"] == "inspector" and await account_disabled(u)):
             continue
         if user["role"] == "employee" and u["role"] == "inspector" and not await in_scope(u, user.get("employee_id")):
             continue  # العامل يراسل مراقب فريقه فقط
@@ -2263,7 +2382,7 @@ async def _pair(a: dict, b_id: str) -> Optional[dict]:
 async def chat_send(data: ChatSendIn, user=Depends(current_user)):
     await _chat_allowed(user)
     other = await db.users.find_one({"id": data.to_user_id}, {"_id": 0})
-    if not other or other["id"] == user["id"]:
+    if not other or other["id"] == user["id"] or await account_disabled(other):
         raise HTTPException(404, "المستلم غير موجود")
     if user["role"] == "employee" and other["role"] not in ("admin", "inspector"):
         raise HTTPException(403, "يمكنك مراسلة مسؤولك المباشر أو المسيّر فقط")
@@ -2701,6 +2820,8 @@ async def hub_principal(request: Request) -> dict:
         u = await db.users.find_one({"id": payload["sub"]}, {"_id": 0})
         if not u:
             raise HTTPException(401, "المستخدم غير موجود")
+        if await account_disabled(u):
+            raise HTTPException(401, "الحساب معطل")
         allowed = u["role"] == "admin" or bool((await perms_for(u)).get("use_messages"))
     if not allowed:
         raise HTTPException(403, "المراسلة غير مفعّلة لحسابك")
@@ -2983,6 +3104,96 @@ async def hub_overview(month: Optional[str] = None, _=Depends(owner_only)):
     return {"month": month, "branches": out, "totals": tot}
 
 
+def week_range(weeks_ago: int, now: Optional[datetime] = None) -> tuple:
+    """أسبوع العمل من السبت إلى الجمعة بتوقيت الجزائر. 0 = الأسبوع الجاري، 1 = الأسبوع المنتهي الأخير."""
+    today = (now or now_utc()).astimezone(LOCAL_TZ).date()
+    start = today - timedelta(days=(today.weekday() - 5) % 7 + 7 * weeks_ago)
+    return start, start + timedelta(days=6)
+
+
+async def weekly_summary(weeks_ago: int, now: Optional[datetime] = None) -> dict:
+    now = now or now_utc()
+    start, end = week_range(weeks_ago, now)
+    prev = start - timedelta(days=7)
+    t0 = datetime(start.year, start.month, start.day, tzinfo=LOCAL_TZ).astimezone(timezone.utc)
+    month = min(end, now.astimezone(LOCAL_TZ).date()).isoformat()[:7]
+    out = []
+    for b in await hub_db.branches.find({"active": {"$ne": False}}, {"_id": 0}).sort("created_at", 1).to_list(200):
+        with use_branch(b["db_name"]):
+            head = sheet_headline(await build_sheet(month))
+            labels = {t["code"]: t["label"] for t in (await sheet_params_doc())["violation_types"]}
+            cnt: dict = {}
+            before, losses, days = 0, 0.0, set()
+            for x in await db.violation_logs.find({"date": {"$gte": prev.isoformat(), "$lte": end.isoformat()}}, {"_id": 0, "date": 1, "counts": 1, "loss": 1}).to_list(20000):
+                if x["date"] < start.isoformat():
+                    before += sum(int(n) for n in (x.get("counts") or {}).values())
+                    continue
+                days.add(x["date"])
+                losses += float(x.get("loss") or 0)
+                for c, n in (x.get("counts") or {}).items():
+                    cnt[c] = cnt.get(c, 0) + int(n)
+            top = max(cnt, key=cnt.get) if cnt else None
+            opened = await db.requests.find({"status": "new"}, {"_id": 0, "thread": 0}).to_list(2000)
+            out.append({"id": b["id"], "name": b["name"], "avg_q": head["avg_q"], "violations": sum(cnt.values()), "violations_prev": before,
+                        "top_violation": {"label": labels.get(top, top), "count": cnt[top]} if top else None, "losses": losses, "inspections": len(days),
+                        "requests_new": await db.requests.count_documents({"created_at": {"$gte": t0, "$lt": t0 + timedelta(days=7)}, "kind": {"$ne": "written_inquiry"}}),
+                        "pending": sum(1 for r in opened if r["kind"] != "written_inquiry"), "late": sum(1 for r in opened if _late(r, now)),
+                        "inquiries_overdue": sum(1 for r in opened if r["kind"] == "written_inquiry" and r.get("due_at") and _aware(r["due_at"]) < now)})
+    return {"from": start.isoformat(), "to": end.isoformat(), "month": month, "branches": out,
+            "totals": {k: sum(b[k] for b in out) for k in ("violations", "violations_prev", "losses", "inspections", "requests_new", "pending", "late", "inquiries_overdue")}}
+
+
+@hub.get("/weekly")
+async def hub_weekly(weeks_ago: int = 1, _=Depends(owner_only)):
+    if not 0 <= weeks_ago <= 52:
+        raise HTTPException(400, "أسبوع غير صالح")
+    return await weekly_summary(weeks_ago)
+
+
+async def push_weekly(now: datetime) -> None:
+    """إشعار واحد للمسؤول العام عن كل أسبوع منتهٍ (صباح السبت، أو عند أول تشغيل بعده)."""
+    key = week_range(1, now)[1].isoformat()
+    if await hub_db.settings.find_one({"key": "weekly", "sent": key}, {"_id": 1}):
+        return
+    d = await weekly_summary(1, now)
+    await hub_db.settings.update_one({"key": "weekly"}, {"$set": {"sent": key}}, upsert=True)
+    t = d["totals"]
+    ranked = sorted((b for b in d["branches"] if b["avg_q"] is not None), key=lambda b: -b["avg_q"])
+    body = f"المخالفات {t['violations']} (قبله {t['violations_prev']}) · طلبات معلقة {t['pending']}" + (f" · الأفضل: {ranked[0]['name']}" if ranked else "")
+    owners = [o["id"] for o in await hub_db.owners.find({}, {"_id": 0, "id": 1}).to_list(20)]
+    subs = {s_["endpoint"]: s_ for s_ in await hub_db.push_subs.find({"user_id": {"$in": owners}}, {"_id": 0}).to_list(50)}
+    for b in await hub_db.branches.find({}, {"_id": 0}).to_list(200):      # أجهزة فعّلها المسؤول العام من داخل فرع
+        with use_branch(b["db_name"]):
+            for s_ in await db.push_subs.find({"user_id": {"$in": owners}}, {"_id": 0}).to_list(50):
+                subs.setdefault(s_["endpoint"], s_)
+    if VAPID_PUBLIC and VAPID_PRIVATE:
+        await _send_hub_subs(list(subs.values()), "ملخص الأسبوع لكل الفروع", body)
+
+
+async def run_reminders(now: Optional[datetime] = None) -> None:
+    now = now or now_utc()
+    if not 8 <= now.astimezone(LOCAL_TZ).hour < 20:      # لا إزعاج ليلًا؛ المؤجَّل يُرسل صباحًا
+        return
+    for b in await hub_db.branches.find({"active": {"$ne": False}}, {"_id": 0}).to_list(200):
+        try:
+            with use_branch(b["db_name"]):
+                await remind_branch(now)
+        except Exception:  # noqa: BLE001 — خطأ في فرع لا يوقف بقية الفروع
+            logger.exception("reminders failed: %s", b["id"])
+    await push_weekly(now)
+
+
+async def reminder_loop() -> None:
+    while True:
+        await asyncio.sleep(600)
+        try:
+            await run_reminders()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            logger.exception("reminders failed")
+
+
 @hub.get("/owners")
 async def hub_owners(_=Depends(owner_only)):
     return await hub_db.owners.find({}, {"_id": 0, "password_hash": 0}).to_list(50)
@@ -3158,11 +3369,13 @@ async def startup():
     with use_branch(MAIN_DB_NAME):
         await seed()
     app.state.close_task = asyncio.create_task(auto_close_loop())
+    app.state.remind_task = asyncio.create_task(reminder_loop())
 
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
-    t = getattr(app.state, "close_task", None)
-    if t:
-        t.cancel()
+    for name in ("close_task", "remind_task"):
+        t = getattr(app.state, name, None)
+        if t:
+            t.cancel()
     client.close()

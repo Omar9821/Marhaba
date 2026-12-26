@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useAuth } from "@/src/auth";
 import { BrandCard } from "@/src/components/brand";
+import { WeeklyCard } from "@/src/components/weekly-card";
 import { currentMonth, money, num } from "@/src/format";
 import { useApi } from "@/src/hooks";
 import { useTheme } from "@/src/theme";
@@ -91,6 +92,8 @@ export default function HubHome() {
                 onPress={() => enter(it.branch_id, `/request/${it.id}`)} />
             ))}
           </Card>
+
+          <WeeklyCard />
 
           <T variant="h3">الفروع</T>
           {d.branches.length === 0 ? <EmptyState icon="business-outline" title="لا توجد فروع" /> : null}
