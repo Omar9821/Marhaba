@@ -41,7 +41,7 @@ export function InboxView({ staff }: { staff: boolean }) {
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.surfaceSecondary }}>
-      <Header title="الطلبات والمراسلة" subtitle={staff ? "طلبات العمال والاستفسارات الكتابية والرسائل" : "قدّم طلبك وتواصل مع مسؤول الورشة أو المسيّر"} right={<SyncBadge />} />
+      <Header title="الطلبات والمراسلة" subtitle={staff ? "طلبات العمال والاستفسارات الكتابية والرسائل" : "قدّم طلبك وتواصل مع مسؤولك المباشر أو المسيّر"} right={<SyncBadge />} />
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: S.lg, gap: S.md, paddingBottom: (usesNativeTabs ? insets.bottom : 0) + S.xl }}
         refreshControl={<RefreshControl refreshing={reqs.refreshing} onRefresh={() => { reqs.refresh(); chats.refresh(); groups.refresh(); hubGroups.refresh(); }} tintColor={colors.brandPrimary} />}>
         <PushCard />
@@ -77,7 +77,7 @@ export function InboxView({ staff }: { staff: boolean }) {
                     <Pill label={r.kind_label} tone="muted" />
                     <Pill label={r.status_label} tone={STATUS_TONE[r.status]} />
                     {r.overdue ? <Pill label="تجاوز المهلة" tone="error" /> : null}
-                    {r.to === "supervisor" && r.kind !== "written_inquiry" ? <Pill label="إلى مسؤول الورشة" tone="muted" /> : null}
+                    {r.to === "supervisor" && r.kind !== "written_inquiry" ? <Pill label={`إلى ${r.to_label}`} tone="muted" /> : null}
                   </Row>
                   {r.last_text ? <T variant="caption" numberOfLines={1}>{r.last_text}</T> : null}
                   <T variant="caption">{staff ? `${r.employee_name}${r.position_name ? ` · ${r.position_name}` : ""} · ` : ""}{r.ref} · {dayLabel(r.created_at.slice(0, 10))}</T>

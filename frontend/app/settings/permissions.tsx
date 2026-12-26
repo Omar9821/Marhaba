@@ -34,7 +34,7 @@ export default function PermissionsScreen() {
   };
   const groups: { role: "inspector" | "employee"; title: string }[] = [
     { role: "inspector", title: "المراقب يستطيع…" },
-    { role: "employee", title: "العامل / العون التجاري يستطيع…" },
+    { role: "employee", title: "العامل يستطيع…" },
   ];
 
   return (

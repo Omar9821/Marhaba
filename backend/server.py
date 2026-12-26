@@ -329,6 +329,17 @@ async def resolve_branch(request: Request) -> None:
     _branch_db.set(b["db_name"])
 
 
+async def branch_activity() -> str:
+    """نشاط الفرع الحالي (workshop | commercial | …)؛ عليه تتوقف التسميات والأنظمة الخاصة بفرع دون غيره."""
+    b = await hub_db.branches.find_one({"db_name": _branch_db.get()}, {"_id": 0, "activity": 1})
+    return (b or {}).get("activity") or "other"
+
+
+async def workshop_only() -> None:
+    if await branch_activity() != "workshop":
+        raise HTTPException(403, "نظام منح ورشة الزجاج غير متاح في هذا الفرع")
+
+
 # ---- الصلاحيات القابلة للتعديل (للمراقب والعامل) ----
 DEFAULT_PERMS = {
     "inspector": {
@@ -361,7 +372,7 @@ PERM_SCHEMA = [
     {"role": "employee", "key": "view_violations", "label": "رؤية مخالفاته وتفاصيل مؤشراته"},
     {"role": "employee", "key": "view_announcements", "label": "رؤية الإعلانات"},
     {"role": "employee", "key": "send_requests", "label": "تقديم الطلبات والنماذج (شكوى، إذن، تبرير، مواد)"},
-    {"role": "employee", "key": "use_messages", "label": "المراسلة مع مسؤول الورشة والمسيّر"},
+    {"role": "employee", "key": "use_messages", "label": "المراسلة مع المسؤول المباشر والمسيّر"},
 ]
 
 
@@ -1066,9 +1077,26 @@ class ViolationEntryIn(BaseModel):
     note: str = ""
 
 
+async def _types_in_use() -> set:
+    return set(await db.employees.distinct("perf_type")) | set(await db.positions.distinct("perf_type"))
+
+
+async def _default_types(legacy: list) -> list:
+    """أنواع فرع لم يحفظ أنواعه بعد: قالب نشاطه هو، لا أنواع ورشة الزجاج (إلا ما كان مستعملًا فعلًا في موظف أو منصب)."""
+    preset = ACTIVITIES.get(await branch_activity(), ACTIVITIES["other"])["types"]
+    if preset is None:      # ورشة الزجاج: الأنواع الأصلية
+        return legacy
+    ids, used = {t["id"] for t in preset}, await _types_in_use()
+    keep = [t for t in legacy if t["id"] in ids or t["id"] in used]
+    have = {t["id"] for t in keep}
+    return sheet.clean_commission_types([t for t in preset if t["id"] not in have] + keep)
+
+
 async def sheet_params_doc() -> dict:
     d = await db.settings.find_one({"id": "sheet_params"}, {"_id": 0, "id": 0}) or {}
     p = sheet.merge_params(d)
+    if not d.get("commission_types"):
+        p["commission_types"] = await _default_types(p["commission_types"])
     vtypes = sheet.merge_violation_types(d.get("violation_types"), d.get("violation_map"))
     p["violation_types"] = sheet.effective_violation_types(vtypes, p)
     p["violation_map"] = sheet.impact_map(vtypes)
@@ -1094,7 +1122,7 @@ async def put_sheet_params(data: SheetParamsIn, _=Depends(admin_only)):
     if "commission_types" in doc:
         doc["commission_types"] = sheet.clean_commission_types(doc["commission_types"])
         keep = {t["id"] for t in doc["commission_types"]}
-        prev_ids = {t["id"] for t in sheet.merge_params(old)["commission_types"]}
+        prev_ids = {t["id"] for t in (await sheet_params_doc())["commission_types"]}
         gone = prev_ids - keep
         if gone and (await db.employees.count_documents({"perf_type": {"$in": list(gone)}}) or await db.positions.count_documents({"perf_type": {"$in": list(gone)}})):
             raise HTTPException(400, "لا يمكن حذف نوع عمولة مستعمل في موظفين أو مناصب — غيّر نوعهم أولًا")
@@ -1370,13 +1398,17 @@ async def get_bonus_params(_=Depends(admin_only)):
 
 @api.put("/bonus/params")
 async def put_bonus_params(data: BonusParamsIn, _=Depends(admin_only)):
-    clean = {k: float(v) for k, v in data.params.items() if k in bonus_v2.DEFAULTS and v >= 0}
+    allowed = bonus_v2.DEFAULTS if await branch_activity() == "workshop" else ("gross_margin",)   # خارج الورشة: هامش ربح الفرع فقط
+    clean = {k: float(v) for k, v in data.params.items() if k in allowed and v >= 0}
+    if clean.get("gross_margin", 0) > 1:
+        raise HTTPException(400, "الهامش بين 0 و100%")
     await db.settings.update_one({"id": "bonus_params"}, {"$set": {"id": "bonus_params", **clean}}, upsert=True)
     return await bonus_params_doc()
 
 
 @api.put("/bonus/roles")
 async def put_bonus_roles(data: BonusRolesIn, _=Depends(admin_only)):
+    await workshop_only()
     for eid, role in data.roles.items():
         if role not in bonus_v2.ROLES and role != "":
             raise HTTPException(400, "دور غير صالح")
@@ -1386,6 +1418,7 @@ async def put_bonus_roles(data: BonusRolesIn, _=Depends(admin_only)):
 
 @api.put("/bonus/inputs")
 async def put_bonus_inputs(data: BonusInputsIn, user=Depends(admin_only)):
+    await workshop_only()
     await month_guard(data.month, user)
     doc = data.model_dump()
     await db.bonus_inputs.update_one({"month": data.month}, {"$set": {**doc, "updated_at": now_utc()}}, upsert=True)
@@ -1413,6 +1446,7 @@ async def bonus_month_result(month: str) -> dict:
 
 @api.get("/bonus/month")
 async def get_bonus_month(month: Optional[str] = None, _=Depends(admin_only)):
+    await workshop_only()
     return await bonus_month_result(month or current_month())
 
 
@@ -1836,7 +1870,7 @@ async def push_unsubscribe(data: PushUnsubIn, user=Depends(current_user)):
 
 
 # ------------------------------- الطلبات والنماذج ---------------------------
-# كل طلب = نموذج رقمي (شكوى، إذن خروج، تبرير غياب، سؤال) يرسله العامل إلى مسؤول الورشة أو المسيّر،
+# كل طلب = نموذج رقمي (شكوى، إذن خروج، تبرير غياب، سؤال) يرسله العامل إلى مسؤوله المباشر أو المسيّر،
 # أو «استفسار كتابي» يرسله المسيّر/المراقب إلى عامل ويجب عليه الرد كتابةً. لكل طلب سلسلة ردود وقرار.
 REQUEST_KINDS = {
     "complaint": {"label": "شكوى", "to": ["manager", "supervisor", "owner"], "decision": False, "anonymous_ok": True},
@@ -1848,8 +1882,30 @@ REQUEST_KINDS = {
 REQUEST_STATUS = {"new": "جديد", "answered": "تم الرد", "approved": "موافَق عليه", "rejected": "مرفوض", "issued": "تم الصرف",
                   "closed": "مغلق", "withdrawn": "مسحوب"}
 ROLE_LABEL = {"admin": "المسيّر", "inspector": "مسؤول / مراقب", "employee": "عامل", "owner": "المسؤول العام"}
-TO_LABEL = {"supervisor": "مسؤول الورشة", "manager": "المسيّر", "owner": "المسيّر العام"}
+TO_LABEL = {"supervisor": "المسؤول المباشر", "manager": "المسيّر", "owner": "المسيّر العام"}
+SUPERVISOR_TITLE = {"workshop": "مسؤول الورشة", "mirrors": "مسؤول ورشة المرايا"}   # بقية الأنشطة: «المسؤول المباشر»
 ANON_NAME = "مجهول"
+
+
+async def to_labels() -> dict:
+    """تسميات المستلمين في الفرع الحالي: لا يظهر «مسؤول الورشة» إلا في فرع الورشة."""
+    return {**TO_LABEL, "supervisor": SUPERVISOR_TITLE.get(await branch_activity(), TO_LABEL["supervisor"])}
+
+
+async def supervisors_for(emp_id: str) -> List[str]:
+    """أسماء مراقبي هذا العامل فعلًا في فرعه (نشطون، ومخوَّلون بالرد على الطلبات). قائمة فارغة = لا مسؤول مباشر له."""
+    if not (await get_perms())["inspector"].get("handle_requests"):
+        return []
+    out = []
+    for u in await db.users.find({"role": "inspector"}, {"_id": 0}).to_list(200):
+        if u.get("employee_id") == emp_id or not await in_scope(u, emp_id):
+            continue
+        if u.get("employee_id"):
+            e = await db.employees.find_one({"id": u["employee_id"]}, {"_id": 0, "status": 1})
+            if not e or e.get("status") != "active":
+                continue
+        out.append(u.get("name") or "المراقب")
+    return out
 
 
 class RequestIn(BaseModel):
@@ -1931,7 +1987,7 @@ def _hide_identity(out: dict, r: dict, user: dict) -> dict:
     return out
 
 
-def _req_summary(r: dict, user: dict) -> dict:
+def _req_summary(r: dict, user: dict, labels: dict = TO_LABEL) -> dict:
     due = r.get("due_at")
     overdue = bool(due and r["status"] == "new" and r["kind"] == "written_inquiry" and (due.replace(tzinfo=timezone.utc) if due.tzinfo is None else due) < now_utc())
     unread = r.get("unread_staff") if _is_staff(user) else r.get("unread_employee")
@@ -1939,7 +1995,7 @@ def _req_summary(r: dict, user: dict) -> dict:
     o = _req_iso({k: r.get(k) for k in ("id", "ref", "kind", "to", "subject", "status", "employee_id", "employee_name", "position_name", "created_at", "updated_at", "due_at", "created_by", "created_by_role")})
     o.update({"kind_label": REQUEST_KINDS.get(r["kind"], {"label": "طلب"})["label"], "status_label": REQUEST_STATUS[r["status"]], "overdue": overdue, "unread": bool(unread),
               "replies": len(r.get("thread") or []), "last_text": (last[0].get("text") or "")[:90],
-              "to_label": TO_LABEL.get(r.get("to"), ""), "anonymous": bool(r.get("anonymous"))})
+              "to_label": labels.get(r.get("to"), ""), "anonymous": bool(r.get("anonymous"))})
     o.pop("thread", None)
     return _hide_identity(o, r, user)
 
@@ -1950,7 +2006,7 @@ async def _next_ref() -> str:
 
 
 async def _request_recipients(to: str, emp_id: str) -> List[str]:
-    """من يُشعَر بطلب جديد: المسيّر العام وحده إذا وُجِّه إليه، وإلا المسيّر (+ مسؤول الورشة المعني إن وُجِّه إليه)."""
+    """من يُشعَر بطلب جديد: المسيّر العام وحده إذا وُجِّه إليه، وإلا المسيّر (+ المسؤول المباشر إن وُجِّه إليه)."""
     if to == "owner":
         return [o["id"] for o in await hub_db.owners.find({}, {"_id": 0, "id": 1}).to_list(20)]
     return await staff_ids(to == "supervisor", emp_id)
@@ -1961,6 +2017,16 @@ async def request_kinds(user=Depends(current_user)):
     if user["role"] == "owner":
         raise HTTPException(403, "غير متاح")
     return [{"kind": k, **v} for k, v in REQUEST_KINDS.items() if (k == "written_inquiry") == _is_staff(user)]
+
+
+@api.get("/requests/recipients")
+async def request_recipients(user=Depends(current_user)):
+    """المستلمون المتاحون لهذا العامل في فرعه هو: لا يُعرض «المسؤول المباشر» إن لم يكن له مسؤول."""
+    if user["role"] != "employee" or not user.get("employee_id"):
+        return []
+    labels, sups = await to_labels(), await supervisors_for(user["employee_id"])
+    out = [{"key": "supervisor", "label": labels["supervisor"], "names": sups}] if sups else []
+    return out + [{"key": k, "label": labels[k], "names": []} for k in ("manager", "owner")]
 
 
 @api.post("/requests")
@@ -1988,6 +2054,8 @@ async def create_request(data: RequestIn, user=Depends(current_user)):
             raise HTTPException(403, "لا تملك صلاحية تقديم الطلبات")
         emp = await db.employees.find_one({"id": user["employee_id"]}, {"_id": 0})
         to = data.to if data.to in spec["to"] else spec["to"][0]
+        if to == "supervisor" and not await supervisors_for(user["employee_id"]):
+            to = "manager"      # لا مسؤول مباشر لهذا العامل في فرعه: يصل الطلب إلى مسيّر الفرع
         if data.kind in ("complaint", "question") and not data.body.strip():
             raise HTTPException(400, "اكتب نص الطلب")
         if data.kind == "complaint" and not data.subject.strip():
@@ -2031,7 +2099,8 @@ async def list_requests(status: Optional[str] = None, kind: Optional[str] = None
     if kind:
         q["kind"] = kind
     items = await db.requests.find(q, {"_id": 0}).sort("updated_at", -1).to_list(500)
-    return [_req_summary(r, user) for r in items if await _can_see_request(r, user)]
+    labels = await to_labels()
+    return [_req_summary(r, user, labels) for r in items if await _can_see_request(r, user)]
 
 
 async def _summary_for(user: dict) -> dict:
@@ -2066,7 +2135,7 @@ async def get_request(rid: str, user=Depends(current_user)):
     out = _req_iso(r)
     out.pop("unread_staff", None)
     out.pop("unread_employee", None)
-    out.update({"to_label": TO_LABEL.get(r.get("to"), ""), "anonymous": bool(r.get("anonymous")), "is_mine": _is_author(r, user)})
+    out.update({"to_label": (await to_labels()).get(r.get("to"), ""), "anonymous": bool(r.get("anonymous")), "is_mine": _is_author(r, user)})
     _hide_identity(out, r, user)
     perms = await perms_for(user)
     out.update({"kind_label": spec["label"], "status_label": REQUEST_STATUS[r["status"]], "decision_kind": spec["decision"],
@@ -2140,7 +2209,7 @@ async def withdraw_request(rid: str, user=Depends(current_user)):
     return {"ok": True}
 
 
-# ------------------------------- المراسلة (عامل ↔ مسؤول الورشة / المسيّر) ---
+# ------------------------------- المراسلة (عامل ↔ المسؤول المباشر / المسيّر) ---
 class ChatSendIn(BaseModel):
     to_user_id: str
     text: str = Field(min_length=1, max_length=2000)
@@ -2197,7 +2266,7 @@ async def chat_send(data: ChatSendIn, user=Depends(current_user)):
     if not other or other["id"] == user["id"]:
         raise HTTPException(404, "المستلم غير موجود")
     if user["role"] == "employee" and other["role"] not in ("admin", "inspector"):
-        raise HTTPException(403, "يمكنك مراسلة مسؤول الورشة أو المسيّر فقط")
+        raise HTTPException(403, "يمكنك مراسلة مسؤولك المباشر أو المسيّر فقط")
     if user["role"] == "employee" and other["role"] == "inspector" and not await in_scope(other, user.get("employee_id")):
         raise HTTPException(403, "يمكنك مراسلة مراقب فريقك أو المسيّر فقط")
     if other["role"] == "employee" and not await in_scope(user, other.get("employee_id")):
@@ -2515,6 +2584,7 @@ async def _import_branch_rows(rows: List[dict], report: dict, dry: bool) -> None
     """ينفَّذ داخل سياق الفرع: مناصب، مسيّرون، موظفون، مراقبون."""
     pm = {p["name"]: p for p in await db.positions.find({}, {"_id": 0}).to_list(500)}
     emp_ids: dict = {}
+    is_workshop = await branch_activity() == "workshop"
     for d in rows:
         role, uname = d["الدور"], d["اسم المستخدم"].lower()
         if len(d["كلمة المرور"]) < 6:
@@ -2537,7 +2607,7 @@ async def _import_branch_rows(rows: List[dict], report: dict, dry: bool) -> None
             pm[pname] = doc
         if dry:
             continue
-        brole = BONUS_ROLES_AR.get(d["دور المنحة"])
+        brole = BONUS_ROLES_AR.get(d["دور المنحة"]) if is_workshop else None   # أدوار منح الزجاج لفرع الورشة فقط
         emp = await db.employees.find_one({"full_name": d["الاسم"]}, {"_id": 0})
         eid = emp["id"] if emp else new_id()
         await sync_employee_user(eid, d["الاسم"], uname, d["كلمة المرور"], False, [])
@@ -2888,9 +2958,11 @@ async def hub_overview(month: Optional[str] = None, _=Depends(owner_only)):
             vio_days = await db.violation_logs.distinct("date", {"month": month})
             head = sheet_headline(res)
             # المنح الموزعة بحسب النظام المعتمد إن عُيّنت الأدوار، وإلا بحسب جدول الأداء
-            bm = await bonus_month_result(month)
+            # نظام ورشة الزجاج (منح، هدر، كسر) لا يُطبَّق على فرع آخر ولو بقيت فيه أدوار أو أرقام قديمة
+            glass = b.get("activity") == "workshop"
+            bm = await bonus_month_result(month) if glass else {"rows": [], "inputs": {}, "params": await bonus_params_doc()}
             bonus = bm["total_payable"] if bm["rows"] else head["payable"]
-            inp = await db.bonus_inputs.find_one({"month": month}, {"_id": 0}) or {}
+            inp = (await db.bonus_inputs.find_one({"month": month}, {"_id": 0}) or {}) if glass else {}
             waste = bm["waste_ratio"] if (inp.get("glass_consumed") or 0) > 0 else None
             turnover = head["turnover"] if head["turnover"] is not None else (bm["inputs"].get("turnover") or None)
             # كما في نموذج المحاكاة المبسط: الربح قبل المنح = رقم الأعمال × الهامش − الكسر + عائد البقايا
@@ -3035,6 +3107,30 @@ async def migrate_branch() -> None:
         await db.positions.update_one({"id": p["id"]}, {"$set": {"perf_type": pt, "post_weight": ws[0] if ws else None}})
 
 
+async def clean_foreign_defaults() -> None:
+    """مرة واحدة لكل فرع غير الورشة: ينزع قوالب ورشة الزجاج (مالية/تقطيع) التي بقيت بقيمها الأصلية ولم يستعملها أحد."""
+    flags = await db.settings.find_one({"id": "migrations"}, {"_id": 0}) or {}
+    if flags.get("foreign_defaults") or await branch_activity() == "workshop":
+        return
+    removed: dict = {"positions": [], "commission_types": []}
+    for name, ptype in (("مالية", "finance"), ("تقطيع", "cutting")):
+        for p in await db.positions.find({"name": name, "perf_type": ptype}, {"_id": 0}).to_list(20):
+            if not p.get("kpis") and not await db.employees.count_documents({"position_id": p["id"]}):
+                removed["positions"].append(p)
+                await db.positions.delete_one({"id": p["id"]})
+    doc = await db.settings.find_one({"id": "sheet_params"}, {"_id": 0}) or {}
+    if doc.get("commission_types"):
+        used = await _types_in_use()
+        orig = {t["id"]: t for t in sheet.clean_commission_types(sheet.DEFAULT_COMMISSION_TYPES) if t["id"] in ("finance", "cutting")}
+        cur = sheet.clean_commission_types(doc["commission_types"])
+        removed["commission_types"] = [t for t in cur if t["id"] not in used and t == orig.get(t["id"])]
+        if removed["commission_types"]:
+            await db.settings.update_one({"id": "sheet_params"}, {"$set": {"commission_types": [t for t in cur if t not in removed["commission_types"]]}})
+    if removed["positions"] or removed["commission_types"]:
+        await db.settings.update_one({"id": "removed_defaults"}, {"$set": {"id": "removed_defaults", **removed, "at": now_utc()}}, upsert=True)
+    await db.settings.update_one({"id": "migrations"}, {"$set": {"id": "migrations", "foreign_defaults": True}}, upsert=True)
+
+
 async def bootstrap_hub() -> None:
     await hub_db.branches.create_index("id", unique=True)
     await hub_db.owners.create_index("email", unique=True)
@@ -3058,6 +3154,7 @@ async def startup():
         with use_branch(b["db_name"]):
             await ensure_indexes()
             await migrate_branch()
+            await clean_foreign_defaults()
     with use_branch(MAIN_DB_NAME):
         await seed()
     app.state.close_task = asyncio.create_task(auto_close_loop())

@@ -8,7 +8,7 @@ import { todayISO } from "@/src/format";
 import { useApi } from "@/src/hooks";
 import { useTheme } from "@/src/theme";
 import { Employee, RequestKind } from "@/src/types";
-import { Btn, Card, Chip, Field, Header, Icon, Row, S, SwitchRow, T, useToast } from "@/src/ui";
+import { Btn, Card, Chip, ErrorView, Field, Header, Icon, Loading, Row, S, SwitchRow, T, useToast } from "@/src/ui";
 
 type ToKey = "supervisor" | "manager" | "owner";
 const KINDS: { kind: RequestKind; label: string; icon: any; to: ToKey[]; hint: string }[] = [
@@ -17,7 +17,7 @@ const KINDS: { kind: RequestKind; label: string; icon: any; to: ToKey[]; hint: s
   { kind: "complaint", label: "شكوى", icon: "alert-circle-outline", to: ["manager", "supervisor", "owner"], hint: "سرّية: تصل لمن تختاره وحده، ويمكنك إرسالها دون اسم" },
   { kind: "question", label: "سؤال / استفسار", icon: "help-circle-outline", to: ["supervisor", "manager", "owner"], hint: "أي سؤال أو اقتراح" },
 ];
-const TO_LABEL: Record<ToKey, string> = { supervisor: "مسؤول الورشة", manager: "المسيّر", owner: "المسيّر العام" };
+type Recipient = { key: ToKey; label: string; names: string[] };
 
 export default function NewRequest() {
   const { mode } = useLocalSearchParams<{ mode?: string }>();
@@ -41,7 +41,11 @@ export default function NewRequest() {
   const [hours, setHours] = useState("48");
   const [busy, setBusy] = useState(false);
   const emps = useApi<Employee[]>(inquiry ? "/employees?include_inactive=false" : null);
-  const effTo: ToKey = spec && to && spec.to.includes(to) ? to : (spec?.to[0] ?? "manager");
+  // المستلمون من الخادم: مسؤولو هذا العامل في فرعه هو فقط
+  const recips = useApi<Recipient[]>(inquiry ? null : "/requests/recipients");
+  const options = (spec?.to ?? []).map((k) => (recips.data ?? []).find((x) => x.key === k)).filter((x): x is Recipient => !!x);
+  const effTo: ToKey = options.find((o) => o.key === to)?.key ?? options[0]?.key ?? "manager";
+  const optLabel = (o: Recipient) => (o.names.length ? `${o.label}: ${o.names.join("، ")}` : o.label);
 
   const submit = async () => {
     const fields: any =
@@ -94,14 +98,12 @@ export default function NewRequest() {
             </>
           ) : (
             <>
-              {spec && spec.to.length > 1 ? (
-                <>
-                  <T variant="label">موجَّه إلى</T>
-                  <Row style={{ gap: S.sm }}>
-                    {spec.to.map((t) => <Chip key={t} testID={`to-${t}`} label={TO_LABEL[t]} selected={effTo === t} onPress={() => setTo(t)} />)}
-                  </Row>
-                </>
-              ) : <T variant="caption">موجَّه إلى: {TO_LABEL[effTo]}</T>}
+              <T variant="label">موجَّه إلى{user?.branch?.name ? ` (فرع ${user.branch.name})` : ""}</T>
+              {recips.loading ? <Loading /> : recips.error && !recips.data ? <ErrorView message={recips.error} onRetry={recips.reload} /> : (
+                <Row style={{ gap: S.sm, flexWrap: "wrap" }}>
+                  {options.map((o) => <Chip key={o.key} testID={`to-${o.key}`} label={optLabel(o)} selected={effTo === o.key} onPress={() => setTo(o.key)} />)}
+                </Row>
+              )}
 
               {kind === "leave_exit" ? (
                 <>
@@ -129,7 +131,7 @@ export default function NewRequest() {
             </>
           )}
         </Card>
-        <Btn testID="req-submit" title={inquiry ? "إرسال الاستفسار" : "إرسال الطلب"} icon="send-outline" onPress={submit} loading={busy} />
+        <Btn testID="req-submit" title={inquiry ? "إرسال الاستفسار" : "إرسال الطلب"} icon="send-outline" onPress={submit} loading={busy} disabled={!inquiry && !recips.data} />
       </ScrollView>
     </KeyboardAvoidingView>
   );

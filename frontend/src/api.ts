@@ -6,7 +6,7 @@ const BASE = `${process.env.EXPO_PUBLIC_BACKEND_URL}/api`;
 const TOKEN_KEY = "auth_token";
 const BRANCH_KEY = "active_branch";
 const OUTBOX_KEY = "outbox_v1";
-const CACHE_PREFIX = "cache_v1_";
+const CACHE_PREFIX = "cache_v2_";
 
 let token: string | null = null;
 let branchId: string | null = null;
@@ -20,6 +20,15 @@ export class ApiError extends Error {
   }
 }
 export class NetworkError extends Error {}
+
+/** نطاق البيانات المحلية = المستخدم + الفرع، حتى لا تظهر بيانات فرع (أو تُرسل كتاباته المؤجَّلة) في فرع آخر. */
+function scope(): string {
+  let p: any = {};
+  try {
+    p = JSON.parse(atob((token ?? "").split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+  } catch {}
+  return `${p.sub ?? "-"}@${branchId ?? p.branch ?? "-"}`;
+}
 
 export function uid() {
   return Date.now().toString(16) + Math.random().toString(16).slice(2, 12);
@@ -36,6 +45,7 @@ export async function setToken(t: string | null) {
   token = t;
   if (t) await storage.secureSet(TOKEN_KEY, t);
   else await storage.secureRemove(TOKEN_KEY);
+  await notifyOutbox();
 }
 
 export const getBranchId = () => branchId;
@@ -48,6 +58,7 @@ export async function setBranchId(id: string | null) {
   branchId = id;
   if (id) await storage.setItem(BRANCH_KEY, id);
   else await storage.removeItem(BRANCH_KEY);
+  await notifyOutbox();
 }
 
 // الطلبات الأولى (عند فتح الصفحة مباشرة) تنتظر تحميل الرمز والفرع المحفوظين حتى لا تُرسل بلا ترويسات
@@ -86,17 +97,20 @@ export const api = {
 };
 
 // ---- read cache (offline-first reads) ----
-export async function setCache(path: string, data: unknown) {
-  await storage.setItem(CACHE_PREFIX + path, JSON.stringify(data));
+const cacheKey = (path: string, sc = scope()) => `${CACHE_PREFIX}${sc}_${path}`;
+export async function setCache(path: string, data: unknown, key = cacheKey(path)) {
+  await storage.setItem(key, JSON.stringify(data));
 }
 export async function getCached<T = any>(path: string): Promise<{ data: T; offline: boolean }> {
+  await initDone;
+  const key = cacheKey(path);   // يُثبَّت قبل الطلب: قد يتغيّر الفرع أثناء انتظار الرد
   try {
     const data = await raw("GET", path);
-    await setCache(path, data);
+    await setCache(path, data, key);
     return { data, offline: false };
   } catch (e) {
     if (e instanceof NetworkError) {
-      const c = (await storage.getItem(CACHE_PREFIX + path, null)) as string | null;
+      const c = (await storage.getItem(key, null)) as string | null;
       if (c) return { data: JSON.parse(c), offline: true };
     }
     throw e;
@@ -104,7 +118,7 @@ export async function getCached<T = any>(path: string): Promise<{ data: T; offli
 }
 
 // ---- outbox (offline-first writes, replayed in order) ----
-type Op = { id: string; method: string; path: string; body?: unknown };
+type Op = { id: string; method: string; path: string; body?: unknown; scope?: string };
 const outboxListeners = new Set<(n: number) => void>();
 const onlineListeners = new Set<(o: boolean) => void>();
 let online = true;
@@ -117,21 +131,30 @@ async function getOutbox(): Promise<Op[]> {
     return [];
   }
 }
+const mine = (o: Op) => !o.scope || o.scope === scope();
+async function notifyOutbox() {
+  if (!outboxListeners.size) return;
+  const n = (await getOutbox()).filter(mine).length;
+  outboxListeners.forEach((l) => l(n));
+}
 async function saveOutbox(ops: Op[]) {
   await storage.setItem(OUTBOX_KEY, JSON.stringify(ops));
-  outboxListeners.forEach((l) => l(ops.length));
+  const n = ops.filter(mine).length;
+  outboxListeners.forEach((l) => l(n));
 }
 
 export async function mutate(method: string, path: string, body?: unknown): Promise<{ queued: boolean; data?: any }> {
+  await initDone;
+  const sc = scope();
   const pending = await getOutbox();
-  if (pending.length === 0) {
+  if (!pending.some(mine)) {
     try {
       return { queued: false, data: await raw(method, path, body) };
     } catch (e) {
       if (!(e instanceof NetworkError)) throw e;
     }
   }
-  await saveOutbox([...pending, { id: uid(), method, path, body }]);
+  await saveOutbox([...(await getOutbox()), { id: uid(), method, path, body, scope: sc }]);
   return { queued: true };
 }
 
@@ -140,16 +163,16 @@ export async function flushOutbox() {
   if (flushing || !token) return;
   flushing = true;
   try {
-    let ops = await getOutbox();
-    while (ops.length) {
+    for (;;) {
+      const op = (await getOutbox()).find(mine);   // ما سُجّل في فرع آخر يبقى محفوظًا إلى حين الدخول إليه
+      if (!op) break;
       try {
-        await raw(ops[0].method, ops[0].path, ops[0].body);
+        await raw(op.method, op.path, op.body);
       } catch (e) {
         if (e instanceof NetworkError) break;
         // server rejected the op (e.g. deleted record) – drop it so the queue keeps moving
       }
-      ops = ops.slice(1);
-      await saveOutbox(ops);
+      await saveOutbox((await getOutbox()).filter((o) => o.id !== op.id));
     }
   } finally {
     flushing = false;
@@ -158,7 +181,7 @@ export async function flushOutbox() {
 
 export function subscribeOutbox(fn: (n: number) => void) {
   outboxListeners.add(fn);
-  getOutbox().then((o) => fn(o.length));
+  getOutbox().then((o) => fn(o.filter(mine).length));
   return () => {
     outboxListeners.delete(fn);
   };

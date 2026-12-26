@@ -5,6 +5,7 @@ import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { api, uid } from "@/src/api";
+import { useAuth } from "@/src/auth";
 import { parseNum } from "@/src/components/sheet-ui";
 import { useApi } from "@/src/hooks";
 import { useTheme } from "@/src/theme";
@@ -25,10 +26,10 @@ const mk = (id: string, label: string, base_label: string, unit: string, rate: s
   ({ id, label, kind: "rate", base_label, unit, rate, share, threshold, rate2: "0", tier_cap: "0", daily: false });
 const POOL: Form = { id: "pool", label: "عامل (مجمَّع)", kind: "pool", base_label: "", unit: "", rate: "0", share: "0", threshold: "0", rate2: "0", tier_cap: "0", daily: false };
 // قوالب جاهزة تملأ النموذج فقط (لا تُحفظ إلا بالضغط على «حفظ») ويمكن تعديل كل رقم فيها
-const PRESETS: { label: string; items: Form[] }[] = [
-  { label: "جملة: عون تجاري", items: [mk("agent", "عون تجاري", "المبالغ المحصَّلة (دون عروض الجذب)", "دج", "0.3", "6000000"), POOL] },
-  { label: "تجزئة: عون تجاري", items: [mk("agent", "عون تجاري", "المبالغ المحصَّلة", "دج", "0.3", "2000000"), POOL] },
-  { label: "تركيب: قطع يومية فوق العتبة", items: [{ ...mk("piece", "تركيب", "عدد القطع المنتجة والمركّبة", "قطعة", "20", "10"), daily: true }, POOL] },
+const PRESETS: { label: string; for: string[]; items: Form[] }[] = [
+  { label: "جملة: عون تجاري", for: ["commercial", "other"], items: [mk("agent", "عون تجاري", "المبالغ المحصَّلة (دون عروض الجذب)", "دج", "0.3", "6000000"), POOL] },
+  { label: "تجزئة: عون تجاري", for: ["commercial", "other"], items: [mk("agent", "عون تجاري", "المبالغ المحصَّلة", "دج", "0.3", "2000000"), POOL] },
+  { label: "تركيب: قطع يومية فوق العتبة", for: ["mirrors", "other"], items: [{ ...mk("piece", "تركيب", "عدد القطع المنتجة والمركّبة", "قطعة", "20", "10"), daily: true }, POOL] },
 ];
 
 export default function CommissionTypesScreen() {
@@ -38,6 +39,8 @@ export default function CommissionTypesScreen() {
   const toast = useToast();
   const q = useApi<SheetParams>("/sheet/params");
   const [items, setItems] = useState<Form[]>([]);
+  const { user } = useAuth();
+  const presets = PRESETS.filter((p) => p.for.includes(user?.branch?.activity ?? "other"));   // قوالب نشاط هذا الفرع فقط
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -73,17 +76,17 @@ export default function CommissionTypesScreen() {
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.surfaceSecondary }}>
-      <Header back title="أنواع العمولة" subtitle="تجاري، مالية، متر مربع، عامل… أضف ما تشاء" />
+      <Header back title="أنواع العمولة" subtitle={user?.branch?.name ? `خاصة بفرع ${user.branch.name}` : "خاصة بهذا الفرع"} />
       {q.loading ? <Loading /> : (
         <>
           <KeyboardAwareScrollView bottomOffset={90} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: S.lg, gap: S.lg, paddingBottom: S.xl }}>
             <T variant="caption">«عمولة على أساس» (رقم أعمال، مبالغ محصَّلة، قطع مركّبة، أو أي أساس): المنحة القصوى = (الأساس الذي يكتبه المسير − العتبة) × النسبة أو سعر الوحدة، مع شريحة ثانية اختيارية، والحصة المشروطة بالأداء تتأثر بنتيجة التفتيش. «مجمَّع»: لا أساس له، يُوزَّع عليه المجمَّع حسب وزن المنصب.</T>
-            <Card style={{ gap: S.sm }}>
+            {presets.length ? <Card style={{ gap: S.sm }}>
               <T variant="label" color="muted">قوالب جاهزة (تملأ الحقول لتعدّلها ثم تحفظ)</T>
               <Row style={{ gap: S.sm, flexWrap: "wrap" }}>
-                {PRESETS.map((p) => <Chip key={p.label} label={p.label} selected={false} onPress={() => setItems(p.items.map((x) => ({ ...x })))} />)}
+                {presets.map((p) => <Chip key={p.label} label={p.label} selected={false} onPress={() => setItems(p.items.map((x) => ({ ...x })))} />)}
               </Row>
-            </Card>
+            </Card> : null}
             {items.map((it, i) => {
               const money = isMoney(it.unit);
               return (

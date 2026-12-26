@@ -5,6 +5,7 @@ import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { api } from "@/src/api";
+import { useAuth } from "@/src/auth";
 import { parseNum } from "@/src/components/sheet-ui";
 import { useApi } from "@/src/hooks";
 import { useTheme } from "@/src/theme";
@@ -33,6 +34,10 @@ export default function SheetParamsScreen() {
   const q = useApi<SheetParams>("/sheet/params");
   const [f, setF] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
+  const { user } = useAuth();
+  const bp = useApi<{ gross_margin: number }>(user?.is_owner ? "/bonus/params" : null);   // هامش ربح الفرع (للمسؤول العام)
+  const [margin, setMargin] = useState("");
+  useEffect(() => { if (bp.data) setMargin(String(Math.round(bp.data.gross_margin * 1e4) / 100)); }, [bp.data]);
 
   useEffect(() => {
     if (!q.data) return;
@@ -50,8 +55,11 @@ export default function SheetParamsScreen() {
     }
     if (body.pass_threshold > 1 || body.pool_rate > 1 || body.fund_ratio > 1)
       return toast("النسب يجب ألا تتجاوز 100%", "error");
+    const mg = parseNum(margin);
+    if (bp.data && (mg === null || mg < 0 || mg > 100)) return toast("هامش الربح بين 0 و100%", "error");
     setSaving(true);
     try {
+      if (bp.data) await api.put("/bonus/params", { params: { gross_margin: (mg ?? 0) / 100 } });
       await api.put("/sheet/params", { ...q.data, ...body });
       toast("تم حفظ المعاملات");
       router.back();
@@ -78,6 +86,13 @@ export default function SheetParamsScreen() {
                 ))}
               </Card>
             ))}
+            {bp.data ? (
+              <Card style={{ gap: S.md }}>
+                <T variant="h3">هامش ربح هذا الفرع</T>
+                <Field testID="param-gross-margin" label="هامش الربح الإجمالي (%)" value={margin} onChangeText={setMargin} keyboardType="decimal-pad"
+                  hint="لمؤشرات الربح في البوابة العامة فقط، ولا يغيّر أي منحة. يظهر للمسؤول العام وحده" />
+              </Card>
+            ) : null}
           </KeyboardAwareScrollView>
           <View style={{ padding: S.lg, paddingBottom: insets.bottom + S.md, backgroundColor: colors.surface, borderTopWidth: 1, borderTopColor: colors.border }}>
             <Btn testID="save-params-button" title="حفظ المعاملات" onPress={save} loading={saving} />

@@ -39,7 +39,7 @@ export default function SettingsCenter() {
         </Card>
         <T variant="label" color="muted">قواعد الحساب</T>
         <Card style={{ paddingVertical: S.xs }}>
-          <SettingsRow testID="settings-commission-row" icon="cash-outline" title="أنواع العمولة" subtitle="تجاري، مالية، متر مربع، عامل… أو أي نوع جديد" onPress={() => go("/settings/commission-types")} />
+          <SettingsRow testID="settings-commission-row" icon="cash-outline" title="أنواع العمولة" subtitle="أنواع هذا الفرع وحده: النسبة والعتبة والشرائح" onPress={() => go("/settings/commission-types")} />
           <SettingsRow testID="settings-violation-types-row" icon="warning-outline" title="أنواع المخالفات" subtitle="لكل مخالفة وزنها وحدّها" onPress={() => go("/settings/violation-types")} />
           <SettingsRow testID="settings-sheet-params-row" icon="options-outline" title="معاملات جدول الأداء" subtitle="الأوزان، الحدود، المجمَّع، الصندوق الترفيهي" onPress={() => go("/settings/sheet-params")} last={user?.branch?.activity !== "workshop"} />
           {user?.branch?.activity === "workshop" ? (
