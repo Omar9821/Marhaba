@@ -70,6 +70,14 @@ function Pages({ doc, footer, onRetry }: Props & { onRetry: () => void }) {
   const mark = `${user?.name ?? ""} · ${todayISO()}`;
   if (err) return <ErrorView message={err} onRetry={onRetry} />;
   if (!pages.length) return <Loading />;
+  const sheets = pages.map((p, i) => (
+    <View key={i} testID={`doc-page-${i + 1}`} ref={(n: any) => n?.classList?.add("doc-guard")} style={{ width, height: width * p.ratio, backgroundColor: "#fff", overflow: "hidden" }}>
+      <Image source={{ uri: p.src }} style={{ width, height: width * p.ratio }} resizeMode="contain" />
+      <View pointerEvents="none" style={{ position: "absolute", top: 0, bottom: 0, left: 0, right: 0, justifyContent: "space-around", alignItems: "center" }}>
+        {[0, 1, 2].map((k) => <T key={k} style={{ color: "#12355B", opacity: 0.07, fontSize: 22 * zoom, transform: [{ rotate: "-25deg" }] }} numberOfLines={1}>{mark}</T>)}
+      </View>
+    </View>
+  ));
   return (
     <View style={{ flex: 1 }}>
       <Row style={{ gap: S.sm, padding: S.sm, justifyContent: "center", alignItems: "center", backgroundColor: colors.surface, borderBottomWidth: 1, borderBottomColor: colors.border }}>
@@ -79,17 +87,11 @@ function Pages({ doc, footer, onRetry }: Props & { onRetry: () => void }) {
       </Row>
       {hidden ? <EmptyState icon="eye-off-outline" title="أُخفيت الوثيقة" subtitle="عد إلى التطبيق أو اضغط على الصفحة لإظهارها" /> : null}
       <ScrollView style={{ flex: 1, display: hidden ? "none" : "flex" }} contentContainerStyle={{ alignItems: "center", paddingBottom: S.xl }}>
-        <ScrollView ref={across} horizontal scrollEnabled={zoom > 1} style={{ width: base, flexGrow: 0 }} contentContainerStyle={{ width, flexDirection: "column", gap: S.sm }}
-          onContentSizeChange={() => across.current?.scrollToEnd({ animated: false })}>
-          {pages.map((p, i) => (
-            <View key={i} testID={`doc-page-${i + 1}`} ref={(n: any) => n?.classList?.add("doc-guard")} style={{ width, height: width * p.ratio, backgroundColor: "#fff", overflow: "hidden" }}>
-              <Image source={{ uri: p.src }} style={{ width, height: width * p.ratio }} resizeMode="contain" />
-              <View pointerEvents="none" style={{ position: "absolute", top: 0, bottom: 0, left: 0, right: 0, justifyContent: "space-around", alignItems: "center" }}>
-                {[0, 1, 2].map((k) => <T key={k} style={{ color: "#12355B", opacity: 0.07, fontSize: 22 * zoom, transform: [{ rotate: "-25deg" }] }} numberOfLines={1}>{mark}</T>)}
-              </View>
-            </View>
-          ))}
-        </ScrollView>
+        {/* عند 100% لا يوجد تمرير أفقي: scrollEnabled={false} يعطّل اللمس كله على الويب فيمنع التنقل بين الصفحات */}
+        {zoom === 1 ? <View style={{ width, gap: S.sm }}>{sheets}</View> : (
+          <ScrollView ref={across} horizontal style={{ width: base, flexGrow: 0 }} contentContainerStyle={{ width, flexDirection: "column", gap: S.sm }}
+            onContentSizeChange={() => across.current?.scrollToEnd({ animated: false })}>{sheets}</ScrollView>
+        )}
         {pages.length < doc.pages ? <Loading label={`جاري تحميل الصفحة ${pages.length + 1} من ${doc.pages}…`} /> : footer ? <View style={{ width: base, padding: S.md }}>{footer}</View> : null}
       </ScrollView>
     </View>
