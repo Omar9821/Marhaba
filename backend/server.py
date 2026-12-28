@@ -3,14 +3,16 @@ import base64
 import binascii
 import logging
 import os
+import random
 import re
 import threading
 import uuid
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone, date as date_cls
+from functools import lru_cache
 from pathlib import Path
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 
 import bcrypt
 import httpx
@@ -130,6 +132,7 @@ INDEXES: dict[str, list[IndexModel]] = {
     "documents": [IndexModel([("id", ASCENDING)], name="id", unique=True)],
     "document_pages": [IndexModel([("document_id", ASCENDING), ("version", ASCENDING), ("n", ASCENDING)], name="doc_page", unique=True)],
     "document_acks": [IndexModel([("document_id", ASCENDING), ("version", ASCENDING), ("employee_id", ASCENDING)], name="doc_ack", unique=True)],
+    "document_quiz": [IndexModel([("document_id", ASCENDING), ("version", ASCENDING), ("employee_id", ASCENDING)], name="doc_quiz", unique=True)],
     "followup_alerts": [IndexModel([("employee_id", ASCENDING), ("month", ASCENDING), ("key", ASCENDING)], name="emp_month_key", unique=True)],
     "infractions": [IndexModel([("id", ASCENDING)], name="id", unique=True),
                     IndexModel([("employee_id", ASCENDING), ("date", DESCENDING)], name="emp_date"),
@@ -2754,6 +2757,8 @@ async def group_delete(gid: str, user=Depends(current_user)):
 # documents {id, title, position_ids:[] (فارغة = كل المناصب), version, pages, active, created_by, created_at, updated_at}
 # document_pages {document_id, version, n, data}  صور الصفحات فقط: الملف الأصلي لا يُحفظ ولا يُرسل إلى أحد
 # document_acks {document_id, version, employee_id, employee_name, position_name, title, at}   سجل دائم لا يُحذف
+# documents.mandatory / ask / quiz:[{id,q,options,correct,hint}]   وثيقة إلزامية: لا يدخل العامل لوحته قبل الاطلاع والإجابة الصحيحة
+# document_quiz {document_id, version, employee_id, attempts, last_at, passed_at}
 DOC_MAX_PAGES = 30
 _pdf_lock = threading.Lock()      # مكتبة PDF لا تقبل الاستعمال المتوازي
 
@@ -2834,15 +2839,125 @@ async def save_document(title: str, position_ids: List[str], pages: Optional[Lis
     return d
 
 
+class QuizQuestion(BaseModel):
+    id: Optional[str] = None
+    q: str = Field(min_length=3, max_length=300)
+    options: List[str] = Field(min_length=2, max_length=5)
+    correct: int = Field(ge=0)
+    hint: str = Field(default="", max_length=200)      # يظهر عند الخطأ: أين يجد الجواب في الوثيقة
+
+
+class DocGateIn(BaseModel):
+    mandatory: bool = False
+    ask: int = Field(default=3, ge=0, le=5)            # عدد الأسئلة المعروضة على العامل من البنك
+    quiz: List[QuizQuestion] = Field(default=[], max_length=30)
+
+
+async def set_document_gate(did: str, data: DocGateIn) -> dict:
+    """داخل سياق الفرع. لا يصدر نسخة جديدة: من اطّلع واجتاز لا يُسأل من جديد."""
+    d = await db.documents.find_one({"id": did, "active": True}, {"_id": 0})
+    if not d:
+        raise HTTPException(404, "الوثيقة غير موجودة")
+    quiz = []
+    for x in data.quiz:
+        opts = [o.strip() for o in x.options]
+        if not all(opts) or len(set(opts)) != len(opts):
+            raise HTTPException(400, f"خيارات فارغة أو مكررة في السؤال: {x.q}")
+        if x.correct >= len(opts):
+            raise HTTPException(400, f"حدّد الجواب الصحيح للسؤال: {x.q}")
+        quiz.append({"id": x.id or new_id(), "q": x.q.strip(), "options": opts, "correct": x.correct, "hint": x.hint.strip()})
+    if len({x["id"] for x in quiz}) != len(quiz):
+        raise HTTPException(400, "أسئلة مكررة")
+    upd = {"mandatory": data.mandatory, "ask": data.ask, "quiz": quiz}
+    await db.documents.update_one({"id": did}, {"$set": upd})
+    if data.mandatory and not d.get("mandatory"):
+        notify(await employee_user_ids([e["id"] for e in await _doc_targets(d)]), "وثيقة إلزامية", f"{d['title']}: اطّلع عليها وأجب عن أسئلتها لدخول لوحتك", "/me")
+    return {**d, **upd}
+
+
+@api.put("/documents/{did}/gate")
+async def put_document_gate(did: str, data: DocGateIn, _=Depends(admin_only)):
+    d = await set_document_gate(did, data)
+    return {"mandatory": d["mandatory"], "ask": d["ask"], "quiz": d["quiz"]}
+
+
+def _asked(d: dict, eid: str) -> List[dict]:
+    """أسئلة هذا العامل: عيّنة ثابتة له في هذه النسخة، وتختلف بين الزملاء."""
+    rnd = random.Random(f"{d['id']}:{d['version']}:{eid}")
+    quiz = d.get("quiz") or []
+    return rnd.sample(quiz, min(int(d.get("ask", 3)), len(quiz)))
+
+
+async def _doc_state(d: dict, eid: str) -> dict:
+    key = {"document_id": d["id"], "version": d["version"], "employee_id": eid}
+    a = await db.document_acks.find_one(key, {"_id": 0, "at": 1}) or {}
+    z = await db.document_quiz.find_one(key, {"_id": 0}) or {}
+    return {"ack_at": a.get("at"), "passed_at": z.get("passed_at"), "attempts": int(z.get("attempts") or 0)}
+
+
+@api.get("/me/gate")
+async def my_gate(user=Depends(current_user)):
+    """الوثائق الإلزامية التي تمنع دخول اللوحة. لا تُرسل الإجابات الصحيحة أبدًا. المسيّر غير معني."""
+    out = []
+    for d in await _my_documents(user) if user["role"] != "admin" else []:
+        if not d.get("mandatory"):
+            continue
+        st, qs = await _doc_state(d, user["employee_id"]), _asked(d, user["employee_id"])
+        if st["ack_at"] and (st["passed_at"] or not qs):
+            continue
+        items = []
+        for x in qs if not st["passed_at"] else []:
+            opts = [{"k": i, "t": t} for i, t in enumerate(x["options"])]
+            random.Random(f"{x['id']}:{user['employee_id']}").shuffle(opts)
+            items.append({"id": x["id"], "q": x["q"], "options": opts})
+        out.append({"id": d["id"], "title": d["title"], "version": d["version"], "pages": d["pages"], "ack_at": _iso(st["ack_at"]), "quiz": items})
+    return {"items": out}
+
+
+class GateAnswers(BaseModel):
+    document_id: str
+    version: int
+    answers: Dict[str, int]
+
+
+class GateQuizIn(BaseModel):
+    items: List[GateAnswers] = Field(min_length=1, max_length=20)
+
+
+@api.post("/me/gate/quiz")
+async def answer_gate(data: GateQuizIn, user=Depends(current_user)):
+    mine = {d["id"]: d for d in await _my_documents(user) if d.get("mandatory")}
+    for it in data.items:                      # تحقق كامل قبل أي كتابة
+        d = mine.get(it.document_id)
+        if not d:
+            raise HTTPException(404, "الوثيقة غير موجودة")
+        if d["version"] != it.version:
+            raise HTTPException(409, "صدرت نسخة جديدة من الوثيقة: اطّلع عليها من جديد")
+        if not (await _doc_state(d, user["employee_id"]))["ack_at"]:
+            raise HTTPException(400, f"اطّلع أولًا على: {d['title']}")
+    wrong, now = [], now_utc()
+    for it in data.items:
+        d = mine[it.document_id]
+        bad = [x for x in _asked(d, user["employee_id"]) if it.answers.get(x["id"]) != x["correct"]]
+        wrong += [{"id": x["id"], "hint": x["hint"]} for x in bad]
+        key = {"document_id": d["id"], "version": d["version"], "employee_id": user["employee_id"]}
+        if not (await _doc_state(d, user["employee_id"]))["passed_at"]:
+            await db.document_quiz.update_one(key, {"$inc": {"attempts": 1}, "$set": {"last_at": now, "passed_at": None if bad else now}}, upsert=True)
+    return {"passed": not wrong, "wrong": wrong}
+
+
 @api.get("/documents")
 async def list_documents(_=Depends(admin_only)):
     names = {p["id"]: p["name"] for p in await db.positions.find({}, {"_id": 0, "id": 1, "name": 1}).to_list(500)}
     out = []
     for d in await db.documents.find({"active": True}, {"_id": 0}).sort("title", 1).to_list(300):
         acks = {a["employee_id"]: a for a in await db.document_acks.find({"document_id": d["id"], "version": d["version"]}, {"_id": 0}).to_list(3000)}
-        people = [{"employee_id": e["id"], "name": e["full_name"], "position": names.get(e["position_id"], ""), "at": _iso((acks.get(e["id"]) or {}).get("at"))} for e in await _doc_targets(d)]
+        tests = {z["employee_id"]: z for z in await db.document_quiz.find({"document_id": d["id"], "version": d["version"]}, {"_id": 0}).to_list(3000)}
+        people = [{"employee_id": e["id"], "name": e["full_name"], "position": names.get(e["position_id"], ""), "at": _iso((acks.get(e["id"]) or {}).get("at")),
+                   "passed_at": _iso((tests.get(e["id"]) or {}).get("passed_at")), "attempts": int((tests.get(e["id"]) or {}).get("attempts") or 0)} for e in await _doc_targets(d)]
         out.append({"id": d["id"], "title": d["title"], "version": d["version"], "pages": d["pages"], "position_ids": d["position_ids"],
-                    "positions": [names[p] for p in d["position_ids"] if p in names], "updated_at": _iso(d["updated_at"]), "people": people})
+                    "positions": [names[p] for p in d["position_ids"] if p in names], "updated_at": _iso(d["updated_at"]), "people": people,
+                    "mandatory": bool(d.get("mandatory")), "ask": int(d.get("ask", 3)), "quiz": d.get("quiz") or []})
     return out
 
 
@@ -2894,7 +3009,33 @@ async def document_page(did: str, n: int, user=Depends(current_user)):
     p = await db.document_pages.find_one({"document_id": did, "version": d["version"], "n": n}, {"_id": 0}) if d else None
     if not p:
         raise HTTPException(404, "الوثيقة غير موجودة")
-    return {"n": n, "version": d["version"], "data": p["data"]}
+    return {"n": n, "version": d["version"], "data": await asyncio.to_thread(trim_page, did, d["version"], n, p["data"])}
+
+
+@lru_cache(maxsize=60)
+def _trim(did: str, version: int, n: int, data: str) -> str:
+    import io
+    from PIL import Image
+    im = Image.open(io.BytesIO(base64.b64decode(data))).convert("RGB")
+    box = im.convert("L").point(lambda v: 255 if v < 235 else 0).getbbox()
+    if not box:
+        return data
+    w, h = im.size
+    pad, mx, my = round(w * 0.015), round(w * 0.13), round(h * 0.13)      # لا يُقصّ أكثر من 13% من جهة: يبقى حجم الخط متقاربًا بين الصفحات
+    cut = (min(max(0, box[0] - pad), mx), min(max(0, box[1] - pad), my), max(min(w, box[2] + pad), w - mx), max(min(h, box[3] + pad), h - my))
+    if cut == (0, 0, w, h):
+        return data
+    buf = io.BytesIO()
+    im.crop(cut).save(buf, "JPEG", quality=88)
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+def trim_page(did: str, version: int, n: int, data: str) -> str:
+    """يقصّ الهوامش البيضاء عند العرض ليكبر النص على الهاتف. الصورة المحفوظة لا تتغير."""
+    try:
+        return _trim(did, version, n, data)
+    except Exception:  # noqa: BLE001 — عند أي خلل تُعرض الصفحة كما هي
+        return data
 
 
 class AckIn(BaseModel):
@@ -3606,6 +3747,26 @@ async def import_documents(folder: Path) -> Optional[dict]:
             except Exception as exc:  # noqa: BLE001
                 row["error"] = f"{type(exc).__name__}: {exc}"
             rep["items"].append(row)
+        rep["gates"] = []
+        for g in data.get("gates") or []:              # {"title", "mandatory", "ask", "quiz", "branch_ids"?}: الإلزام والأسئلة لوثيقة منشورة
+            row = {"title": g.get("title"), "branches": []}
+            try:
+                body = DocGateIn(mandatory=g.get("mandatory", True), ask=g.get("ask", 3), quiz=g.get("quiz") or [])
+                for b in await hub_db.branches.find({"active": {"$ne": False}}, {"_id": 0}).to_list(200):
+                    if g.get("branch_ids") and b["id"] not in g["branch_ids"]:
+                        continue
+                    with use_branch(b["db_name"]):
+                        for d in await db.documents.find({"active": True, "title": g["title"]}, {"_id": 0}).to_list(20):
+                            if not rep["dry_run"]:
+                                await set_document_gate(d["id"], body)
+                            row["branches"].append({"branch": b["name"], "employees": len(await _doc_targets(d)), "questions": len(body.quiz)})
+                if not row["branches"]:
+                    row["error"] = "لا توجد وثيقة منشورة بهذا العنوان"
+            except HTTPException as exc:
+                row["error"] = exc.detail
+            except Exception as exc:  # noqa: BLE001
+                row["error"] = f"{type(exc).__name__}: {exc}"
+            rep["gates"].append(row)
         rep["branches"] = []
         for b in await hub_db.branches.find({"active": {"$ne": False}}, {"_id": 0}).sort("created_at", 1).to_list(200):
             with use_branch(b["db_name"]):

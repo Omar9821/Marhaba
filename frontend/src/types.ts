@@ -90,7 +90,9 @@ export type HubWeekly = { from: string; to: string; month: string; totals: WeekS
 
 // ---- الطلبات والمراسلة ----
 export type MyDocument = { id: string; title: string; version: number; pages: number; updated_at: string; ack_at: string | null };
-export type StaffDocument = { id: string; title: string; version: number; pages: number; position_ids: string[]; positions: string[]; updated_at: string; people: { employee_id: string; name: string; position: string; at: string | null }[] };
+export type StaffDocument = { id: string; title: string; version: number; pages: number; position_ids: string[]; positions: string[]; updated_at: string; people: { employee_id: string; name: string; position: string; at: string | null; passed_at: string | null; attempts: number }[]; mandatory: boolean; ask: number; quiz: QuizQuestion[] };
+export type QuizQuestion = { id?: string; q: string; options: string[]; correct: number; hint: string };
+export type GateDoc = { id: string; title: string; version: number; pages: number; ack_at: string | null; quiz: { id: string; q: string; options: { k: number; t: string }[] }[] };
 export type FileMeta = { id: string; name: string; type: string; size: number };
 export type RequestKind = "complaint" | "leave_exit" | "absence_excuse" | "leave" | "advance" | "question" | "written_inquiry";
 export type RequestStatus = "new" | "answered" | "approved" | "rejected" | "issued" | "received" | "closed" | "withdrawn";

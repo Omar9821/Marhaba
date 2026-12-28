@@ -3,6 +3,7 @@ import { Pressable, ScrollView, View } from "react-native";
 
 import { api } from "@/src/api";
 import { useAuth } from "@/src/auth";
+import { DocGateEditor } from "@/src/components/doc-gate-editor";
 import { PickedFile, pickFiles } from "@/src/files";
 import { stamp } from "@/src/format";
 import { useApi } from "@/src/hooks";
@@ -23,6 +24,7 @@ export default function DocumentsAdmin() {
   const [file, setFile] = useState<PickedFile | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [del, setDel] = useState<StaffDocument | null>(null);
+  const [gate, setGate] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const start = (d?: StaffDocument) => { setFile(null); setF(d ? { id: d.id, title: d.title, position_ids: d.position_ids } : EMPTY); };
   const pick = async () => {
@@ -66,16 +68,21 @@ export default function DocumentsAdmin() {
         {q.data?.length === 0 ? <EmptyState icon="document-text-outline" title="لا توجد وثائق منشورة" /> : null}
         {(q.data ?? []).map((d) => {
           const done = d.people.filter((p) => p.at).length;
+          const test = d.mandatory && d.ask > 0 && d.quiz.length > 0;
+          const passed = d.people.filter((p) => p.passed_at).length;
           return (
             <Card key={d.id} style={{ gap: S.sm }} testID={`adoc-${d.id}`}>
               <T variant="h3">{d.title}</T>
               <T variant="caption">{d.positions.length ? d.positions.join("، ") : "كل المناصب"} · {d.pages} صفحة · النسخة {d.version}</T>
+              {d.mandatory ? <Pill label={test ? `إلزامية عند الدخول — اجتاز الأسئلة ${passed} من ${d.people.length}` : "إلزامية عند الدخول — اطلاع فقط"} tone="brand" /> : null}
               <Pressable onPress={() => setOpen(open === d.id ? null : d.id)}><Pill label={`اطّلع ${done} من ${d.people.length} — ${open === d.id ? "إخفاء" : "عرض الأسماء"}`} tone={done === d.people.length ? "success" : "warning"} /></Pressable>
               {open === d.id ? d.people.map((p) => (
                 <Row key={p.employee_id} style={{ justifyContent: "space-between", gap: S.sm }}>
-                  <T variant="label" style={{ flex: 1 }}>{p.name}</T><T variant="caption" color={p.at ? "success" : "warning"}>{p.at ? stamp(p.at) : "لم يطّلع بعد"}</T>
+                  <T variant="label" style={{ flex: 1 }}>{p.name}</T><T variant="caption" color={p.at && (!test || p.passed_at) ? "success" : "warning"}>{!p.at ? "لم يطّلع بعد" : !test ? stamp(p.at) : p.passed_at ? `اجتاز ${stamp(p.passed_at)}${p.attempts > 1 ? ` (${p.attempts} محاولات)` : ""}` : p.attempts ? `اطّلع، لم يجتز بعد (المحاولات: ${p.attempts})` : "اطّلع، لم يجب بعد"}</T>
                 </Row>
               )) : null}
+              {gate === d.id ? <DocGateEditor doc={d} onClose={() => setGate(null)} onSaved={() => { setGate(null); q.reload(); }} />
+                : <Btn testID={`doc-gate-${d.id}`} small variant="secondary" icon="lock-closed-outline" title="الإلزام عند الدخول والأسئلة" onPress={() => setGate(d.id)} />}
               <Row style={{ gap: S.sm }}>
                 <View style={{ flex: 1 }}><Btn small variant="outline" icon="create-outline" title="تعديل" onPress={() => start(d)} /></View>
                 <View style={{ flex: 1 }}><Btn small variant="ghost" icon="archive-outline" title="إيقاف النشر" onPress={() => setDel(d)} /></View>

@@ -1,6 +1,8 @@
 import { useRouter } from "expo-router";
+import { useEffect } from "react";
 
 import { useAuth } from "@/src/auth";
+import { onDocsChanged } from "@/src/docs-bus";
 import { useApi } from "@/src/hooks";
 import { MyDocument } from "@/src/types";
 import { Btn, Card, Pill, Row, S, T } from "@/src/ui";
@@ -10,6 +12,8 @@ export function MyDocsCard() {
   const { user } = useAuth();
   const router = useRouter();
   const q = useApi<MyDocument[]>(user?.employee_id ? "/me/documents" : null);
+  const { reload } = q;
+  useEffect(() => onDocsChanged(() => { reload(); }), [reload]);
   const n = (q.data ?? []).filter((d) => !d.ack_at).length;
   if (!q.data?.length) return null;
   return (
